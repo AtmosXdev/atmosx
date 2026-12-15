@@ -11,7 +11,7 @@ import { openScenarios, closeScenarios } from './ui/scenarios.js';
 import { closeSurvey } from './views/survey.js';
 import { getSaved, prefs, autosave } from './ui/storage.js';
 import { snapshot } from './app/state.js';
-import { initUpdater, isDesktop, appVersion, checkNow } from './ui/updater.js';
+import { initUpdater, isDesktop, appVersion, checkNow, onVersion } from './ui/updater.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = ['radar', 'history', 'polygons', 'tracks', 'outlook', 'forecast'];
@@ -42,7 +42,7 @@ async function boot() {
   await Promise.race([satReady, new Promise(r => setTimeout(r, 4000))]);
   setLoad(90);
   satReady.then(sat => { if (sat && radarMap) radarMap.refreshBase(); });
-  initRadarView(); initHud(); initOps(); initArchiveViews(); initOutlookView(); initUpdater();
+  initRadarView(); initHud(); initOps(); initArchiveViews(); initOutlookView(); initUpdater(); onVersion(() => updateTitle());
   wireBar();
   app.bus.on('scenario', onScenario); app.bus.on('reset', onReset); app.bus.on('goto', v => go(v));
   app.bus.on('renamed', () => updateTitle());
@@ -68,7 +68,7 @@ function onScenario() {
 }
 function onReset() { resetTicker(); setPlaying(false); renderSide(); }
 app.speed = 10;
-function updateTitle() { document.title = `${app.sim.scenario.name} · AtmosX`; }
+function updateTitle() { if (!app.sim) return; const v = appVersion(); document.title = `AtmosX${v ? ' ' + v : ''} · ${app.sim.scenario.name}`; }
 
 function go(v) {
   if (v === 'history') v = historyMode;

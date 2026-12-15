@@ -245,3 +245,5 @@ ol.steps{margin:6px 0 0;padding-left:20px;font-size:13px;line-height:1.6;color:#
 .upd[hidden] { display: none; }
 .upd button { background: #2a3440; color: #e6edf3; border: 1px solid #44546a; border-radius: 7px; padding: 6px 10px; cursor: pointer; font: inherit; white-space: nowrap; }
 .upd button.go { background: #1f9d55; border-color: #1f9d55; font-weight: 600; }
+.brand .ver { font-size: 11px; color: #8fa3b8; margin-left: -2px; font-variant-numeric: tabular-nums; }
+.brand .ver:empty { display: none; }

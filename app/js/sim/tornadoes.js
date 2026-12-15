@@ -1,5 +1,6 @@
 // Tornado genesis, motion, intensity and damage survey generation.
-import { offsetMiles, DEG, clamp, distMi, mulberry32 } from '../util/core.js';
+import { offsetMiles, DEG, clamp, distMi, mulberry32, miPerDegLon } from '../util/core.js';
+const smoothstep = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 import { GEO, nearTown } from '../geo/geodata.js';
 import { fromLocal, mesoLocal } from './storms.js';
 
@@ -12,6 +13,7 @@ const WIDTH = [[30, 150], [80, 350], [180, 700], [350, 1200], [600, 2000], [900,
 
 export function tryGenesis(sim, s, dt) {
   if (s.tornadoId || sim.t < s.cooldown || s.intensity < 0.62) return;
+  if ((s.envRot ?? 1) < 0.3) return; // no tornadoes outside the outlook risk areas
   const thr = s.type === 'line' ? 0.5 : 0.6;
   if (s.meso < thr) return;
   const p = 0.0045 * (dt / 10) * ((s.meso - thr) / (1 - thr) + 0.15) * (0.25 + s.tp);
@@ -32,7 +34,7 @@ export function spawnTornado(sim, s, forceEF) {
   const id = `T${String(++sim.tornadoSeq).padStart(3, '0')}`;
   const tor = {
     id, stormId: s.id, active: true, start: sim.t, life: rng.range(d0, d1), end: null,
-    lon, lat, dir: s.dir + rng.range(-8, 10), spd: s.spd * rng.range(0.9, 1.08),
+    lon, lat, dir: s.dir + rng.range(-4, 6), spd: s.spd * (s.spdK || 1),
     peak: Math.round(rng.range(a, b)), wind: 65, maxWind: 65, width: 0, maxWidth: Math.round(rng.range(w0, w1)),
     dmgFactor: rng.range(0.85, 1.0), pathMi: 0, buildings: 0, destroyed: 0, roads: 0,
     track: [[+lon.toFixed(4), +lat.toFixed(4), sim.t, 65, 10]], warningId: null,
@@ -48,15 +50,24 @@ const describe = t => `near ${t.town}`;
 export function updateTornado(sim, tor, s, dt) {
   const rng = sim.rng; const age = sim.t - tor.start; const ph = age / tor.life;
   if (ph >= 1 || !s || !s.alive || s.intensity < 0.35) { endTornado(sim, tor, s); return; }
-  const curve = ph > 0.75 ? -45 * (ph - 0.75) / 0.25 : 0;
-  const dir = (s ? s.dir : tor.dir) + curve + rng.normal() * 3;
-  const mi = tor.spd * dt / 3600 * (ph > 0.8 ? 0.7 : 1);
-  [tor.lon, tor.lat] = offsetMiles(tor.lon, tor.lat, mi * Math.sin(dir * DEG), mi * Math.cos(dir * DEG));
-  tor.dir = dir;
-  // stay locked to the tip of the hook; late in life the circulation occludes back into the storm
-  const [mu, mv] = mesoLocal(s); const occ = ph > 0.75 ? (ph - 0.75) / 0.25 : 0;
-  const [hx, hy] = fromLocal(s, mu - occ * s.R * 0.35, mv - occ * s.R * 0.45);
-  tor.lon += (hx - tor.lon) * 0.35; tor.lat += (hy - tor.lat) * 0.35;
+  // Motion: travel with the parent storm, gently steered toward the tip of the hook. The heading can only
+  // change a little each step, so paths bend in smooth arcs instead of sharp corners. Late in life the
+  // circulation slowly drifts left and back into the storm (occlusion), which gives a soft hook at the end.
+  const occ = smoothstep((ph - 0.68) / 0.32);
+  const [mu, mv] = mesoLocal(s);
+  const [hx, hy] = fromLocal(s, mu - occ * s.R * 0.16, mv - occ * s.R * 0.26);
+  const mpl = miPerDegLon(tor.lat), sspd = s.spd * (s.spdK || 1);
+  const ex = (hx - tor.lon) * mpl, ey = (hy - tor.lat) * 69.05;               // miles to the hook tip
+  let px = ex / 0.2, py = ey / 0.2;                                           // close the gap over ~12 min
+  const pm = Math.hypot(px, py), cap = sspd * 0.3; if (pm > cap) { px *= cap / pm; py *= cap / pm; }
+  const vx = sspd * Math.sin(s.dir * DEG) + px, vy = sspd * Math.cos(s.dir * DEG) + py;
+  let want = Math.atan2(vx, vy) / DEG + rng.normal() * 0.8;
+  let dd = ((want - tor.dir) % 360 + 540) % 360 - 180;
+  const turn = 1.6 * (dt / 10); dd = clamp(dd, -turn, turn);                   // max ~10° per minute
+  tor.dir += dd;
+  tor.spd += (Math.hypot(vx, vy) * (ph > 0.85 ? 0.8 : 1) - tor.spd) * 0.1 * (dt / 10);
+  const mi = tor.spd * dt / 3600;
+  [tor.lon, tor.lat] = offsetMiles(tor.lon, tor.lat, mi * Math.sin(tor.dir * DEG), mi * Math.cos(tor.dir * DEG));
   const env = Math.pow(Math.sin(Math.PI * clamp(ph, 0, 1)), 0.6);
   tor.wind = Math.round(65 + (tor.peak - 65) * env * (0.93 + 0.07 * Math.sin(age / 50)));
   tor.width = Math.round(tor.maxWidth * (0.15 + 0.85 * Math.pow(Math.sin(Math.PI * clamp(ph, 0, 1)), 0.5)));

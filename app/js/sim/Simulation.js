@@ -61,9 +61,12 @@ export class Simulation {
       const back = spd * life / 3600 * 0.42;
       const [x, y] = offsetMiles(lon, lat, -back * Math.sin(dir * DEG), -back * Math.cos(dir * DEG));
       const tp = clamp(probAt(o, 'tornado', lon, lat) / 22 + sigAt(o, 'tornado', lon, lat) * 0.18 + rng.range(-0.12, 0.18), 0.02, 1.25);
-      const e = { t: Math.round(t / DT) * DT, lon: x, lat: y, type, life, tp, sig: sigAt(o, 'tornado', lon, lat), dir: dir + rng.range(-10, 10), spd: spd * rng.range(0.85, 1.12), maxI: rng.range(0.7, 1) };
+      const e = { t: Math.round(t / DT) * DT, lon: x, lat: y, type, life, tp, sev: sevAt(lon, lat, type === 'supercell' ? 0.2 : 0), sig: sigAt(o, 'tornado', lon, lat), dir: dir + rng.range(-10, 10), spd: spd * rng.range(0.85, 1.12), maxI: rng.range(0.7, 1) };
       plan.push(Object.assign(e, extra || {}));
     };
+    // share of storms that can become severe, by the categorical risk where they form
+    const sevRng = mulberry32((sc.seed ^ 0x5e7e1d) >>> 0), SEV_P = [0, 0.07, 0.17, 0.36, 0.58, 0.42];
+    const sevAt = (lon, lat, k = 0) => sevRng() < Math.min(0.95, SEV_P[catAt(o, lon, lat)] + k);
     const span = this.endT * 0.62;
     if (qlcs) {
       // one continuous squall line: members along a gently curved, wavy line that bows as members run at different speeds
@@ -87,6 +90,15 @@ export class Simulation {
         addStorm(t, x, y, rng() < (/Dryline|Warm|Discrete/.test(sc.setup) ? 0.85 : 0.6) ? 'supercell' : 'multicell', rng.range(5400, 13000));
       }
     }
+    // ---- ordinary storms inside the risk areas (most never reach severe) ----
+    const nOrd = Math.round((3 + risk * 3.5) * sc.stormScale);
+    for (let i = 0; i < nOrd; i++) {
+      let pt = null;
+      for (let k = 0; k < 40 && !pt; k++) { const lon = rng.range(bb[0], bb[2]), lat = rng.range(bb[1], bb[3]); const c = catAt(o, lon, lat); if (c && rng() < c / 5 + 0.2) pt = [lon, lat]; }
+      if (!pt) continue;
+      const ty = rng() < 0.45 ? 'multicell' : 'pulse';
+      addStorm(1200 + rng() * span, pt[0], pt[1], ty, ty === 'pulse' ? rng.range(2700, 5400) : rng.range(4200, 8400), { spd: spd * rng.range(0.6, 0.95), dir: dir + rng.range(-25, 25), tp: 0 });
+    }
     // ---- other weather: scattered pop-up storms and/or large areas of light rain ----
     let bg = sc.background || 'auto';
     if (bg === 'auto') { const r = rng(); bg = qlcs || /Cold/.test(sc.setup) ? (r < 0.55 ? 'both' : 'scattered') : (r < 0.7 ? 'scattered' : 'both'); }
@@ -104,7 +116,7 @@ export class Simulation {
           for (let i = 0; i < m; i++) {
             const x = zx + rng.normal() * zr, y = zy + rng.normal() * zr * 0.7;
             if (!pointInPoly(x, y, ar.ring)) continue;
-            plan.push({ t: Math.round(clamp(peak + rng.normal() * this.endT * 0.18, 0, this.endT * 0.9) / DT) * DT, lon: x, lat: y, type: 'pulse', life: rng.range(2400, 5400), tp: 0, sig: 0,
+            plan.push({ t: Math.round(clamp(peak + rng.normal() * this.endT * 0.18, 0, this.endT * 0.9) / DT) * DT, lon: x, lat: y, type: 'pulse', life: rng.range(2400, 5400), tp: 0, sig: 0, sev: sevAt(x, y),
               dir: dir + rng.range(-35, 35), spd: spd * rng.range(0.35, 0.7), maxI: rng.range(0.6, 1) });
           }
         }

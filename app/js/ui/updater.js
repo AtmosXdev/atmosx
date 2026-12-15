@@ -14,9 +14,14 @@ function banner(html, actions = []) {
   };
 }
 
+// the version shown in the window title and top bar: from the desktop shell, or manifest.json in a browser
+const verListeners = [];
+export function onVersion(cb) { verListeners.push(cb); if (version) cb(version); }
+function setVersion(v) { if (!v || v === '0.0.0') return; version = v; for (const cb of verListeners) cb(v); const el = document.getElementById('app-ver'); if (el) el.textContent = 'v' + v; }
+
 export function initUpdater() {
-  if (!A) return;
-  A.info().then(i => { version = i.version; if (i.pending) show({ state: 'ready', version: i.pending }); });
+  if (!A) { if (window.TE_INLINE || location.protocol === 'file:') return; fetch('manifest.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(m => setVersion(m?.version)).catch(() => {}); return; }
+  A.info().then(i => { setVersion(i.version); if (i.pending) show({ state: 'ready', version: i.pending }); });
   A.onUpdate(show);
 }
 function show(m) {
