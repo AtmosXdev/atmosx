@@ -1,0 +1,205 @@
+// Simulation orchestrator: fixed-step deterministic clock, spawning, and system updates.
+import { mulberry32, offsetMiles, DEG, localToUtc, clamp } from '../util/core.js';
+import { GEO } from '../geo/geodata.js';
+import { generateOutlook, catAt, probAt, sigAt, outlookRisk, outlookBBox } from './outlook.js';
+import { pointInPoly, polyBBox } from '../util/core.js';
+import { createStorm, updateStorm } from './storms.js';
+import { tryGenesis, updateTornado, spawnTornado, endTornado, efFromWind } from './tornadoes.js';
+import { autoWarn, expireWarnings, issueWarning, WTYPES, wkey } from './warnings.js';
+import { generateStrikes } from './lightning.js';
+import { createChasers, updateChasers } from './chasers.js';
+
+export const DT = 10; // seconds per tick
+
+export class Simulation {
+  constructor(scenario) { this.load(scenario); }
+
+  load(sc) {
+    this.scenario = sc;
+    this.outlook = sc.outlook || generateOutlook(sc);
+    this.reset();
+  }
+
+  reset() {
+    const sc = this.scenario;
+    this.rng = mulberry32(sc.seed);
+    this.t = 0; this.acc = 0; this.version = 0;
+    this.endT = sc.durationH * 3600;
+    this.startUtc = localToUtc(sc.date, sc.start, sc.zone);
+    this.storms = []; this.pastStorms = []; this.stormById = new Map(); this.stormSeq = 0;
+    this.tornadoes = []; this.tornadoById = new Map(); this.tornadoSeq = 0;
+    this.warnings = []; this.warningById = new Map(); this.warningSeq = 0;
+    this.strikes = []; this.chasers = []; this.logs = []; this.applied = new Set();
+    this.geoCities = GEO.cities;
+    this.plan = this.makePlan();
+    createChasers(this, 6 + sc.risk * 3);
+  }
+
+  utc(t = this.t) { return this.startUtc + t * 1000; }
+  geoOfficeById(id) { return GEO.offices.find(o => o.id === id); }
+  log(kind, text, ref = {}) { this.logs.push({ t: this.t, kind, text, ref, n: this.logs.length }); }
+
+  // Pre-planned storm initiations from the outlook (separate RNG so manual events don't reshuffle the plan)
+  makePlan() {
+    const sc = this.scenario, o = this.outlook, rng = mulberry32((sc.seed * 2654435761) >>> 0);
+    const plan = []; const risk = Math.max(1, outlookRisk(o) || sc.risk);
+    const bb = outlookBBox(o); if (!bb) return plan;
+    const n = Math.round((5 + risk * 4.5) * sc.stormScale);
+    const qlcs = /QLCS/.test(sc.setup);
+    const dir = sc.motion.dir, spd = sc.motion.spd;
+    const sampleSpot = () => {
+      let best = null, bw = 0;
+      for (let k = 0; k < 40; k++) {
+        const lon = rng.range(bb[0], bb[2]), lat = rng.range(bb[1], bb[3]); const c = catAt(o, lon, lat);
+        if (!c) continue; const w = c * c * rng();
+        if (w > bw) { bw = w; best = [lon, lat]; }
+      }
+      return best || [sc.region.lon, sc.region.lat];
+    };
+    const addStorm = (t, lon, lat, type, life, extra) => {
+      // shift upstream so the mature phase crosses the sampled spot
+      const back = spd * life / 3600 * 0.42;
+      const [x, y] = offsetMiles(lon, lat, -back * Math.sin(dir * DEG), -back * Math.cos(dir * DEG));
+      const tp = clamp(probAt(o, 'tornado', lon, lat) / 22 + sigAt(o, 'tornado', lon, lat) * 0.18 + rng.range(-0.12, 0.18), 0.02, 1.25);
+      const e = { t: Math.round(t / DT) * DT, lon: x, lat: y, type, life, tp, sig: sigAt(o, 'tornado', lon, lat), dir: dir + rng.range(-10, 10), spd: spd * rng.range(0.85, 1.12), maxI: rng.range(0.7, 1) };
+      plan.push(Object.assign(e, extra || {}));
+    };
+    const span = this.endT * 0.62;
+    if (qlcs) {
+      // one continuous squall line: members along a gently curved, wavy line that bows as members run at different speeds
+      const t0 = rng.range(2400, 4800), k = 12 + Math.round(risk * 2);
+      const [cx, cy] = sampleSpot(); const perp = dir - 90; const curve = rng.range(-0.0016, 0.0016);
+      const ph1 = rng.range(0, 6.3), ph2 = rng.range(0, 6.3); let wig = 0; const life = rng.range(15000, 21000), lspd = spd * rng.range(1.0, 1.15);
+      for (let i = 0; i < k; i++) {
+        const along = (i - (k - 1) / 2) * rng.range(8.5, 10.5);
+        wig = wig * 0.6 + rng.range(-1.2, 1.2);
+        const fwd = curve * along * along + wig;                // bend + small random waviness
+        const [ax, ay] = offsetMiles(cx, cy, along * Math.sin(perp * DEG), along * Math.cos(perp * DEG));
+        const [x, y] = offsetMiles(ax, ay, fwd * Math.sin(dir * DEG), fwd * Math.cos(dir * DEG));
+        const spdK = 1 + 0.075 * Math.sin(i * 0.45 + ph1) + 0.02 * Math.sin(i * 0.9 + ph2); // long, smooth bows
+        addStorm(t0 + rng.range(-200, 200), x, y, 'line', life, { group: 'L1', gi: i, spdK, dir, spd: lspd });
+      }
+      for (let i = 0; i < Math.round(n * 0.35); i++) { const [x, y] = sampleSpot(); addStorm(rng.range(1200, span), x, y, 'supercell', rng.range(5400, 11000)); }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const [x, y] = sampleSpot();
+        const t = 1200 + Math.pow(rng(), 1.35) * span;
+        addStorm(t, x, y, rng() < (/Dryline|Warm|Discrete/.test(sc.setup) ? 0.85 : 0.6) ? 'supercell' : 'multicell', rng.range(5400, 13000));
+      }
+    }
+    // ---- other weather: scattered pop-up storms and/or large areas of light rain ----
+    let bg = sc.background || 'auto';
+    if (bg === 'auto') { const r = rng(); bg = qlcs || /Cold/.test(sc.setup) ? (r < 0.55 ? 'both' : 'scattered') : (r < 0.7 ? 'scattered' : 'both'); }
+    const { lon: rx, lat: ry } = sc.region;
+    if (bg !== 'none' && bg !== 'rain') {
+      // pop-up storms form inside the TSTM (general thunderstorm) areas, in clusters, mostly in the afternoon
+      const areas = (o.tstm && o.tstm.length ? o.tstm : generateOutlook(sc).tstm).map(c => ({ ring: c.ring, bb: polyBBox(c.ring) }));
+      const sqmi = a => (a.bb[2] - a.bb[0]) * 55 * (a.bb[3] - a.bb[1]) * 69 * 0.7;
+      for (const ar of areas) {
+        const zones = Math.max(1, Math.round(sqmi(ar) / 140000));
+        for (let z = 0; z < zones; z++) {
+          let zx = 0, zy = 0;
+          for (let k = 0; k < 40; k++) { zx = rng.range(ar.bb[0], ar.bb[2]); zy = rng.range(ar.bb[1], ar.bb[3]); if (pointInPoly(zx, zy, ar.ring)) break; }
+          const m = Math.round(rng.range(10, 22) * sc.stormScale), peak = rng.range(0.25, 0.7) * this.endT, zr = rng.range(0.6, 1.5);
+          for (let i = 0; i < m; i++) {
+            const x = zx + rng.normal() * zr, y = zy + rng.normal() * zr * 0.7;
+            if (!pointInPoly(x, y, ar.ring)) continue;
+            plan.push({ t: Math.round(clamp(peak + rng.normal() * this.endT * 0.18, 0, this.endT * 0.9) / DT) * DT, lon: x, lat: y, type: 'pulse', life: rng.range(2400, 5400), tp: 0, sig: 0,
+              dir: dir + rng.range(-35, 35), spd: spd * rng.range(0.35, 0.7), maxI: rng.range(0.6, 1) });
+          }
+        }
+      }
+    }
+    if (bg === 'rain' || bg === 'both') {
+      const m = rng() < 0.4 ? 2 : 1;
+      for (let i = 0; i < m; i++) {
+        const back = rng.range(120, 220), left = rng.range(60, 200) * (i ? -0.6 : 1);
+        const [x0, y0] = offsetMiles(rx, ry, -back * Math.sin(dir * DEG), -back * Math.cos(dir * DEG));
+        const [x, y] = offsetMiles(x0, y0, -left * Math.sin((dir + 90) * DEG), -left * Math.cos((dir + 90) * DEG));
+        plan.push({ t: 0, lon: x, lat: y, type: 'stratiform', life: this.endT + 7200, tp: 0, sig: 0, dir: dir + rng.range(-20, 20), spd: spd * rng.range(0.35, 0.6), maxI: 1 });
+      }
+    }
+    plan.sort((a, b) => a.t - b.t);
+    return plan;
+  }
+
+  // ---- manual events ----
+  addEvent(ev) {
+    ev = { ...ev, t: this.t, id: ev.id || `E${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` };
+    this.scenario.events.push(ev);
+    this.applyEvent(ev);
+    return ev;
+  }
+  applyEvent(ev) {
+    if (this.applied.has(ev.id)) return; this.applied.add(ev.id);
+    if (ev.kind === 'storm') {
+      const s = createStorm(this, { t: this.t, lon: ev.lon, lat: ev.lat, type: ev.type || 'supercell', dir: this.scenario.motion.dir, spd: this.scenario.motion.spd, tp: ev.tp ?? 0.8, maxI: 0.95, manual: true, life: ev.life || 9000 });
+      this.addStormObj(s); this.log('STORM', `New ${s.type} ${s.id} initiated (manual)`, { storm: s.id });
+    } else if (ev.kind === 'warning') {
+      issueWarning(this, { type: ev.type, tag: ev.tag, poly: ev.poly, durSec: (ev.durMin || 30) * 60, desc: ev.desc, office: ev.office, manual: true, stormId: ev.stormId || null });
+    } else if (ev.kind === 'tornado') {
+      const s = this.stormById.get(ev.stormId); if (s && s.alive && !s.tornadoId) { s.meso = Math.max(s.meso, 0.8); spawnTornado(this, s, ev.ef); }
+    } else if (ev.kind === 'cancel') {
+      const w = this.warningById.get(ev.warning); if (w && w.status === 'active') { w.status = 'cancelled'; w.ended = this.t; }
+    }
+  }
+  addStormObj(s) { this.storms.push(s); this.stormById.set(s.id, s); }
+
+  // ---- stepping ----
+  advance(simSeconds) {
+    this.acc += simSeconds; let n = 0;
+    while (this.acc >= DT && this.t < this.endT && n < 400) { this.tick(); this.acc -= DT; n++; }
+    if (this.t >= this.endT) this.acc = 0;
+    return n;
+  }
+  runTo(t) { while (this.t < t && this.t < this.endT) this.tick(); this.applyPending(); }
+  applyPending() { for (const ev of this.scenario.events) if (ev.t <= this.t && !this.applied.has(ev.id)) this.applyEvent(ev); }
+  get done() { return this.t >= this.endT; }
+
+  tick() {
+    for (const ev of this.scenario.events) if (ev.t <= this.t && !this.applied.has(ev.id)) this.applyEvent(ev);
+    while (this.plan.length && this.plan[0].t <= this.t) {
+      const p = this.plan.shift();
+      const s = createStorm(this, { ...p, t: this.t }); this.addStormObj(s);
+    }
+    for (const s of this.storms) updateStorm(this, s, DT);
+    for (const s of this.storms) if (s.alive) tryGenesis(this, s, DT);
+    for (const tor of this.tornadoes) {
+      if (!tor.active) continue;
+      updateTornado(this, tor, this.stormById.get(tor.stormId), DT);
+      if (tor.active && tor.wind >= 166 && !tor.violentLogged) { tor.violentLogged = true; this.log('VIOLENT', `Violent tornado on the ground · EF${efFromWind(tor.wind)} damage, winds about ${tor.wind} mph · near ${tor.town}`, { tornado: tor.id }); }
+    }
+    generateStrikes(this, DT);
+    updateChasers(this, DT);
+    if (this.t % 60 === 0) { if (this.scenario.autoWarn) autoWarn(this); expireWarnings(this); }
+    // retire dead storms
+    if (this.storms.some(s => !s.alive)) {
+      for (const s of this.storms) if (!s.alive) { this.pastStorms.push(s); if (s.tornadoId) { const t = this.tornadoById.get(s.tornadoId); if (t) endTornado(this, t, s); } }
+      this.storms = this.storms.filter(s => s.alive);
+    }
+    this.t += DT; this.version++;
+  }
+
+  // ---- queries ----
+  activeWarnings() { return this.warnings.filter(w => w.status === 'active'); }
+  activeTornadoes() { return this.tornadoes.filter(t => t.active); }
+  allStorms() { return [...this.storms, ...this.pastStorms]; }
+  counts() {
+    const a = this.activeWarnings(); const c = { TOR: 0, PDS: 0, TORE: 0, SVR: 0, FFW: 0, SPS: 0 };
+    for (const w of a) {
+      if (w.type === 'TOR') { c.TOR++; if (w.tag === 'pds') c.PDS++; if (w.tag === 'emergency') c.TORE++; }
+      else c[w.type]++;
+    }
+    c.ground = this.activeTornadoes().length;
+    c.total = this.tornadoes.length;
+    return c;
+  }
+  focus() {
+    const a = this.activeWarnings().filter(w => w.type === 'TOR' || w.type === 'SVR');
+    if (!a.length) return null;
+    a.sort((x, y) => (WTYPES[wkey(y)].rank - WTYPES[wkey(x)].rank) || ((this.tornadoById.get(y.tornadoId)?.wind || 0) - (this.tornadoById.get(x.tornadoId)?.wind || 0)) || y.issued - x.issued);
+    const w = a[0]; const s = this.stormById.get(w.stormId); const tor = w.tornadoId ? this.tornadoById.get(w.tornadoId) : null;
+    return { warning: w, storm: s, tornado: tor?.active ? tor : null };
+  }
+  risk() { return outlookRisk(this.outlook); }
+}

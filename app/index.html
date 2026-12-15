@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AtmosX · Simulated Weather</title>
+<meta name="claude:search" content="A map-based severe weather simulation platform styled like professional radar software. Users play a fictional storm day on a US map with reflectivity, velocity and correlation coefficient radar, warning polygons, tornado tracks, lightning and storm tracking. It also has SPC-style outlook maps, a forecast desk for drawing risk areas, and named scenarios that can be saved and loaded. Similar to NWS radar viewers and storm-chasing simulators; all weather is simulated. Also known as AtmosX.">
+<link rel="icon" type="image/png" href="img/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="loading"><div class="ld">
+  <img src="img/splash.jpg" alt="AtmosX" class="splash">
+  <div class="ld-bar"><i id="load-fill"></i></div>
+  <div class="ld-row"><span id="load-msg">Loading map data…</span><span id="load-pct">0%</span></div>
+  <div class="ld-note">Simulated weather · not real alerts</div>
+</div></div>
+
+<div id="app">
+  <header id="bar">
+    <div class="brand"><img src="img/favicon.png" alt="" width="22" height="22"><b class="wm">Atmos<i>X</i></b><span>Simulated Weather</span></div>
+    <nav id="tabs">
+      <button data-view="radar" class="on">Radar</button>
+      <button data-view="history">History</button>
+      <button data-view="outlook">Outlook</button>
+    </nav>
+    <div class="grow"></div>
+    <div class="ctl" id="simctl">
+      <button id="btn-play" class="playbtn" title="Play / pause (Space)"><span class="ic">▶</span><span class="lb">Play</span></button>
+      <div class="speeds" id="speeds" role="group" aria-label="Simulation speed">
+        <button data-s="1">1×</button><button data-s="5">5×</button><button data-s="10" class="on">10×</button><button data-s="20">20×</button><button data-s="60">60×</button>
+      </div>
+      <button id="btn-skip" title="Jump ahead 15 minutes">Skip 15 min</button>
+      <button id="btn-reset" title="Restart this storm day (R)">Restart</button>
+    </div>
+    <div class="ctl">
+      <div class="dd" id="layers-dd">
+        <button id="btn-layers">Map options ▾</button>
+        <div class="menu" id="layers-menu"></div>
+      </div>
+      <button id="btn-ops" title="Storms, warnings and tornadoes (O)">Storm list</button>
+      <button id="btn-scen" class="pri">Scenarios</button>
+    </div>
+  </header>
+
+  <main id="stage">
+    <!-- RADAR -->
+    <section id="view-radar" class="view on">
+      <div class="mapwrap" id="radar-wrap">
+        <canvas id="radar-canvas"></canvas>
+        <div id="frame"></div>
+        <div class="panel acc" id="hud-risk">
+          <div class="risk" id="risk-name">—</div>
+          <div class="row" id="risk-active">Active: TOR 0 · PDS 0 · TOR-E 0 · SVR 0</div>
+          <div class="row obs" id="risk-obs">Observed: 0 on the ground</div>
+          <div class="row sub" id="risk-sub"></div>
+        </div>
+        <div class="titlebox">
+          <div class="panel acc title"><b class="wm">Atmos<i>X</i></b> • Simulated Weather</div>
+          <div class="simtag">SIMULATION • NOT REAL WEATHER</div>
+          <div class="panel accR alert" id="hud-alert" hidden><b id="alert-h"></b><span id="alert-s"></span></div>
+          <div class="panel acc dmg" id="hud-dmg" hidden></div>
+        </div>
+        <div class="panel acc" id="hud-focus">
+          <div class="r1"><span id="f-radar">—</span><b id="f-loc">No active warnings</b></div>
+          <div class="r2"><span id="f-office"></span><span id="f-type"></span></div>
+        </div>
+        <div id="legend"><div id="legend-title"></div><canvas id="legend-canvas" width="60" height="330"></canvas><div id="legend-unit"></div></div>
+        <div class="panel acc" id="hud-time" title="Click to play / pause">
+          <div id="t-speed">Simulation speed: 7× real time</div>
+          <div class="clock" id="t-clock">—</div>
+        </div>
+        <div id="modes">
+          <button data-mode="VEL">Velocity</button>
+          <button data-mode="REF" class="on">Reflectivity</button>
+          <button data-mode="CC">CC</button>
+        </div>
+        <div id="readout"></div>
+        <div class="panel acc" id="hud-exp">
+          <div id="e-line">—</div>
+          <div class="count" id="e-count">--:--</div>
+        </div>
+        <button id="btn-follow" class="chip-btn on" title="Keep the camera on the targeted warning (F)">Following target</button>
+        <div id="draw-hint" hidden></div>
+        <button id="startbig" hidden><span>▶</span><b>Start the storm day</b><small>or press Space · change speed with the buttons at the top</small></button>
+      </div>
+      <aside id="ops" hidden>
+        <div class="tabs" id="ops-tabs">
+          <button data-tab="storms" class="on">Storms</button><button data-tab="warnings">Warnings</button><button data-tab="tornadoes">Tornadoes</button><button data-tab="log">Log</button><button id="ops-x" title="Close panel" style="flex:0 0 40px">✕</button>
+        </div>
+        <div id="ops-body"></div>
+      </aside>
+    </section>
+
+    <!-- WARNING POLYGONS -->
+    <section id="view-polygons" class="view">
+      <div class="mapwrap"><canvas id="poly-canvas"></canvas>
+        <div class="hswitch"><button data-h="polygons" class="on">Warnings</button><button data-h="tracks">Tornado tracks</button></div>
+        <div class="maptitle" id="poly-title">Every warning polygon</div>
+        <div class="panel legendbox" id="poly-legend"></div>
+        <div class="panel inspector" id="poly-inspect" hidden></div>
+        <div class="credit">AtmosX · Simulated Weather</div>
+      </div>
+    </section>
+
+    <!-- TORNADO TRACKS -->
+    <section id="view-tracks" class="view">
+      <div class="mapwrap"><canvas id="tracks-canvas"></canvas>
+        <div class="hswitch"><button data-h="polygons">Warnings</button><button data-h="tracks" class="on">Tornado tracks</button></div>
+        <div class="maptitle" id="tracks-title">Every tornado track</div>
+        <div class="panel legendbox" id="tracks-legend"></div>
+        <div class="credit">AtmosX · white dot = touchdown · click a track for its damage survey</div>
+      </div>
+    </section>
+
+    <!-- OUTLOOK + FORECAST DESK -->
+    <section id="view-outlook" class="view">
+      <div class="ol">
+        <header class="olhead">
+          <div><small>AtmosX • Simulated Weather</small><h1 id="ol-h">Severe Weather Outlook</h1><p id="ol-sub"></p><button class="btn pri" id="ol-editbtn" style="margin-top:8px">Edit outlook</button></div>
+          <div class="r"><small id="ol-role">Lead forecaster</small><h1 id="ol-fc"></h1><p id="ol-office"></p></div>
+        </header>
+        <div class="olbody">
+          <div class="olmap panel">
+            <div class="oltabs" id="ol-tabs">
+              <button data-layer="categorical" class="on">Categorical</button><button data-layer="tornado">Tornado</button><button data-layer="wind">Wind</button><button data-layer="hail">Hail</button>
+            </div>
+            <div id="ol-tools" hidden></div>
+            <div class="mapwrap"><canvas id="ol-canvas"></canvas><div id="ol-legend" class="ollegend"></div></div>
+          </div>
+          <aside class="olside panel" id="ol-side"></aside>
+        </div>
+        <footer class="olfoot">Simulated outlook · not a real forecast</footer>
+      </div>
+    </section>
+  </main>
+
+  <footer id="ticker"><span class="chip" id="tk-chip">READY</span><span class="text" id="tk-text">Simulation loaded. Press play to begin.</span><span class="simonly">SIMULATED · NOT A REAL ALERT</span></footer>
+</div>
+
+<div id="modal" hidden><div class="mbox" id="mbox"></div></div>
+<div id="survey" hidden></div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
