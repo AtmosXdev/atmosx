@@ -89,7 +89,7 @@ function hhmm(start, addMin) {
 function timingText(sc) { return `${hhmm(sc.start, 30)} – ${hhmm(sc.start, sc.durationH * 60 - 60)}`; }
 
 export function biggestCitiesIn(ring, n = 3) {
-  return GEO.cities.filter(c => pointInPoly(c.lon, c.lat, ring)).sort((a, b) => a.tier - b.tier).slice(0, n).map(c => `${c.name}, ${c.st}`);
+  return GEO.cities.filter(c => !c.ca && pointInPoly(c.lon, c.lat, ring)).sort((a, b) => a.tier - b.tier).slice(0, n).map(c => `${c.name}, ${c.st}`);
 }
 
 export function discussionText(o, sc) {

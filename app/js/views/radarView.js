@@ -4,7 +4,7 @@ import { MapView, STYLES } from '../map/MapView.js';
 import { tileStatus, TILE_CREDIT } from '../map/tiles.js';
 import { loadImageryIndex, imageryReady, imageryCredit } from '../map/imagery.js';
 import { RadarRenderer } from '../radar/RadarRenderer.js';
-import { drawWarnings, drawTornadoTracks, drawTornadoMarkers, drawStorms, drawLightning, drawChasers, drawDraft } from '../map/overlays.js';
+import { drawWatches, drawMds, drawWarnings, drawTornadoTracks, drawTornadoMarkers, drawStorms, drawLightning, drawChasers, drawDraft } from '../map/overlays.js';
 import { nearestRadar, GEO } from '../geo/geodata.js';
 import { mesoPos } from '../sim/storms.js';
 import { pointInPoly, distMi, esc } from '../util/core.js';
@@ -81,8 +81,10 @@ export function frame(now) {
   if (app.layers.radar) radar.draw(view, ctx, (app.mode === 'REF' ? 0.9 : 0.95) * (view.zoom > 10.5 ? Math.max(0.18, 1 - (view.zoom - 10.5) * 0.35) : 1));
   view.drawStateLabels(ctx);
   const sel = app.selected;
+  if (app.layers.watches && sim.watches) drawWatches(view, ctx, sim.watches.filter(w => w.status === 'active'), { labels: view.zoom < 9.5 });
+  if (app.layers.mds && sim.mds) drawMds(view, ctx, sim.mds.filter(m => m.status === 'active'), { labels: true });
   if (app.layers.warnings) {
-    const ws = sim.activeWarnings().filter(w => (w.type === 'TOR') || (w.type === 'SVR' && app.layers.svr) || ((w.type === 'FFW' || w.type === 'SPS') && app.layers.minor));
+    const ws = sim.activeWarnings().filter(w => (w.type === 'TOR') || ((w.type === 'SVR' || w.type === 'SMW') && app.layers.svr) || ((w.type === 'FFW' || w.type === 'SPS') && app.layers.minor));
     drawWarnings(view, ctx, ws, { selected: sel?.kind === 'warning' ? sel.id : null, fill: true });
   }
   if (app.layers.tracks) drawTornadoTracks(view, ctx, sim.tornadoes, { swath: view.zoom > 10.3, markers: true });

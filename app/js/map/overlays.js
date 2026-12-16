@@ -5,15 +5,19 @@ import { WTYPES, wkey } from '../sim/warnings.js';
 import { EF_COLORS, efFromWind, EF_LABEL, dmgEF } from '../sim/tornadoes.js';
 import { mesoPos } from '../sim/storms.js';
 import { densityAt, binFor } from '../sim/lightning.js';
+import { WATCH_TYPES, MD_COLOR } from '../sim/watches.js';
+import { GEO } from '../geo/geodata.js';
 
 export function drawWarnings(view, ctx, list, opts = {}) {
-  const sorted = list.slice().sort((a, b) => WTYPES[wkey(a)].rank - WTYPES[wkey(b)].rank);
+  // marine warnings are drawn above severe-thunderstorm ones so the blue outline isn't hidden
+  const ord = w => w.type === 'SMW' ? 3.5 : WTYPES[wkey(w)].rank;
+  const sorted = list.slice().sort((a, b) => ord(a) - ord(b));
   ctx.save(); ctx.lineJoin = 'round';
   for (const w of sorted) {
     const info = WTYPES[wkey(w)]; const sel = opts.selected === w.id;
     view.pathLonLat(ctx, w.poly, true);
     if (opts.fill) { ctx.fillStyle = info.color + (opts.fillAlpha || '14'); ctx.fill(); }
-    const lw = (w.type === 'TOR' ? (w.tag === 'pds' || w.tag === 'emergency' ? 3.4 : 2.6) : w.type === 'SVR' ? 2 : 1.6) * (opts.thin ? 0.45 : 1);
+    const lw = (w.type === 'TOR' ? (w.tag === 'pds' || w.tag === 'emergency' ? 3.4 : 2.6) : w.type === 'SVR' || w.type === 'SMW' ? 2.2 : 1.6) * (opts.thin ? 0.45 : 1);
     if (!opts.thin) { ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = lw + 2; ctx.stroke(); }
     ctx.strokeStyle = info.color; ctx.lineWidth = lw + (sel ? 1.5 : 0);
     if (w.type === 'SPS') ctx.setLineDash([6, 4]);
@@ -21,6 +25,59 @@ export function drawWarnings(view, ctx, list, opts = {}) {
     if (sel) { ctx.fillStyle = info.color + '22'; ctx.fill(); }
   }
   ctx.restore();
+}
+
+// Watches: whole counties, lightly filled, with the outer edge drawn. Mesoscale discussions: dashed outline.
+export function drawWatches(view, ctx, watches, opts = {}) {
+  ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const order = { FFA: 0, SVA: 1, TOA: 2 };
+  const bb = view.bounds ? view.bounds() : null;
+  for (const w of watches.slice().sort((a, b) => order[a.kind] - order[b.kind])) {
+    const col = WATCH_TYPES[w.kind].color;
+    ctx.beginPath();
+    for (const i of w.counties) {
+      const c = GEO.countyList[i]; if (!c?.rings) continue;
+      if (bb && (c.bb[2] < bb[0] || c.bb[0] > bb[2] || c.bb[3] < bb[1] || c.bb[1] > bb[3])) continue;
+      for (const r of c.rings) r.forEach(([lon, lat], k) => { const [x, y] = view.project(lon, lat); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.closePath();
+    }
+    ctx.fillStyle = col + (w.kind === 'FFA' ? '1c' : '22'); ctx.fill();
+    ctx.beginPath();
+    for (const [x1, y1, x2, y2] of w.edges) { const [a, b] = view.project(x1, y1), [c, d] = view.project(x2, y2); ctx.moveTo(a, b); ctx.lineTo(c, d); }
+    const lw = w.pds ? 3 : 2.2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = lw + 2; ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.stroke();
+    if (opts.labels && w.counties.length) {
+      // label in the middle of the watch
+      let sx = 0, sy = 0, n = 0; for (const i of w.counties) { const c = GEO.countyList[i]; sx += c.lon; sy += c.lat; n++; }
+      const [x, y] = view.project(sx / n, sy / n);
+      const t = w.kind === 'FFA' ? 'FLOOD WATCH' : `${w.pds ? 'PDS ' : ''}${w.kind === 'TOA' ? 'TOR' : 'SVR'} WATCH ${w.num}`;
+      pill(ctx, x, y, t, col, w.kind === 'SVA' ? '#111' : '#fff');
+    }
+  }
+  ctx.restore();
+}
+export function drawMds(view, ctx, mds, opts = {}) {
+  ctx.save(); ctx.lineJoin = 'round';
+  for (const m of mds) {
+    view.pathLonLat(ctx, m.ring, true);
+    ctx.fillStyle = MD_COLOR + '12'; ctx.fill();
+    ctx.setLineDash([8, 5]); ctx.strokeStyle = 'rgba(0,0,0,0.5)'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.strokeStyle = MD_COLOR; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
+    if (opts.labels) {
+      const top = m.ring.reduce((a, p) => p[1] > a[1] ? p : a);
+      const [x, y] = view.project(top[0], top[1]);
+      pill(ctx, x, y - 2, `MD ${m.num}`, MD_COLOR, '#111');
+    }
+  }
+  ctx.restore();
+}
+function pill(ctx, x, y, text, bg, fg) {
+  ctx.font = '700 10.5px Inter, system-ui, sans-serif';
+  const w = ctx.measureText(text).width + 12, h = 17;
+  ctx.fillStyle = bg; ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, 4); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(text, x, y + 0.5);
 }
 
 const EF_MIN = [65, 86, 111, 136, 166, 201];

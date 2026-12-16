@@ -7,7 +7,7 @@
 <meta name="claude:search" content="A map-based severe weather simulation platform styled like professional radar software. Users play a fictional storm day on a US map with reflectivity, velocity and correlation coefficient radar, warning polygons, tornado tracks, lightning and storm tracking. It also has SPC-style outlook maps, a forecast desk for drawing risk areas, and named scenarios that can be saved and loaded. Similar to NWS radar viewers and storm-chasing simulators; all weather is simulated. Also known as AtmosX.">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -20,7 +20,7 @@
 
 <div id="app">
   <header id="bar">
-    <div class="brand"><img src="img/favicon.png" alt="" width="22" height="22"><b class="wm">Atmos<i>X</i></b><span class="ver" id="app-ver"></span><span>Simulated Weather</span></div>
+    <div class="brand"><span class="bug"><img src="img/favicon.png" alt="" width="24" height="24"><b class="wm">Atmos<i>X</i></b></span><span class="onair"><i></i>Simulated</span><span class="ver" id="app-ver"></span></div>
     <nav id="tabs">
       <button data-view="radar" class="on">Radar</button>
       <button data-view="history">History</button>
@@ -32,15 +32,15 @@
       <div class="speeds" id="speeds" role="group" aria-label="Simulation speed">
         <button data-s="1">1×</button><button data-s="5">5×</button><button data-s="10" class="on">10×</button><button data-s="20">20×</button><button data-s="60">60×</button>
       </div>
-      <button id="btn-skip" title="Jump ahead 15 minutes">Skip 15 min</button>
+      <button id="btn-skip" title="Jump ahead 15 minutes">+15 min</button>
       <button id="btn-reset" title="Restart this storm day (R)">Restart</button>
     </div>
     <div class="ctl">
       <div class="dd" id="layers-dd">
-        <button id="btn-layers">Map options ▾</button>
+        <button id="btn-layers" title="Settings: interface, map layers, map style, time zone">⚙ Settings ▾</button>
         <div class="menu" id="layers-menu"></div>
       </div>
-      <button id="btn-ops" title="Storms, warnings and tornadoes (O)">Storm list</button>
+      <button id="btn-ops" title="Storm list: storms, warnings, tornadoes, watches (O)">Storms</button>
       <button id="btn-scen" class="pri">Scenarios</button>
     </div>
   </header>
@@ -51,44 +51,51 @@
       <div class="mapwrap" id="radar-wrap">
         <canvas id="radar-canvas"></canvas>
         <div id="frame"></div>
-        <div class="panel acc" id="hud-risk">
-          <div class="risk" id="risk-name">—</div>
-          <div class="row" id="risk-active">Active: TOR 0 · PDS 0 · TOR-E 0 · SVR 0</div>
-          <div class="row obs" id="risk-obs">Observed: 0 on the ground</div>
-          <div class="row sub" id="risk-sub"></div>
+        <div class="simtag">Simulation · not real weather</div>
+        <div class="tl">
+          <div class="card" id="hud-risk">
+            <div class="risk" id="risk-name">—</div>
+            <div class="body">
+              <div class="row" id="risk-active">Active: TOR 0 · PDS 0 · TOR-E 0 · SVR 0</div>
+              <div class="row obs" id="risk-obs">Observed: 0 on the ground</div>
+              <div class="row sub" id="risk-sub"></div>
+            </div>
+          </div>
+          <button id="btn-follow" class="chip-btn on" title="Keep the camera on the targeted warning (F)">Following target</button>
         </div>
-        <div class="titlebox">
-          <div class="panel acc title"><b class="wm">Atmos<i>X</i></b> • Simulated Weather</div>
-          <div class="simtag">SIMULATION • NOT REAL WEATHER</div>
-          <div class="panel accR alert" id="hud-alert" hidden><b id="alert-h"></b><span id="alert-s"></span></div>
-          <div class="panel acc dmg" id="hud-dmg" hidden></div>
+        <div class="tr">
+          <div class="card" id="hud-focus">
+            <div class="r1"><span id="f-radar">—</span><b id="f-loc">No active warnings</b></div>
+            <div class="r2"><span id="f-office"></span><span id="f-type"></span></div>
+          </div>
+          <div id="legend"><div id="legend-title"></div><canvas id="legend-canvas" width="60" height="330"></canvas><div id="legend-unit"></div></div>
         </div>
-        <div class="panel acc" id="hud-focus">
-          <div class="r1"><span id="f-radar">—</span><b id="f-loc">No active warnings</b></div>
-          <div class="r2"><span id="f-office"></span><span id="f-type"></span></div>
-        </div>
-        <div id="legend"><div id="legend-title"></div><canvas id="legend-canvas" width="60" height="330"></canvas><div id="legend-unit"></div></div>
-        <div class="panel acc" id="hud-time" title="Click to play / pause">
-          <div id="t-speed">Simulation speed: 7× real time</div>
-          <div class="clock" id="t-clock">—</div>
-        </div>
-        <div id="modes">
-          <button data-mode="VEL">Velocity</button>
-          <button data-mode="REF" class="on">Reflectivity</button>
-          <button data-mode="CC">CC</button>
+        <div class="lower3">
+          <div class="alert" id="hud-alert" hidden><b id="alert-h"></b><span id="alert-s"></span></div>
+          <div class="dmg" id="hud-dmg" hidden></div>
         </div>
         <div id="readout"></div>
-        <div class="panel acc" id="hud-exp">
-          <div id="e-line">—</div>
-          <div class="count" id="e-count">--:--</div>
+        <div class="botbar">
+          <div id="hud-time" title="Click to play / pause">
+            <div class="clock" id="t-clock">—</div>
+            <div id="t-speed">Simulation speed: 10× real time</div>
+          </div>
+          <div id="modes">
+            <button data-mode="REF" class="on">Reflectivity</button>
+            <button data-mode="VEL">Velocity</button>
+            <button data-mode="CC">CC</button>
+          </div>
+          <div id="hud-exp">
+            <div id="e-line">—</div>
+            <div class="count" id="e-count">--:--</div>
+          </div>
         </div>
-        <button id="btn-follow" class="chip-btn on" title="Keep the camera on the targeted warning (F)">Following target</button>
         <div id="draw-hint" hidden></div>
         <button id="startbig" hidden><span>▶</span><b>Start the storm day</b><small>or press Space · change speed with the buttons at the top</small></button>
       </div>
       <aside id="ops" hidden>
         <div class="tabs" id="ops-tabs">
-          <button data-tab="storms" class="on">Storms</button><button data-tab="warnings">Warnings</button><button data-tab="tornadoes">Tornadoes</button><button data-tab="log">Log</button><button id="ops-x" title="Close panel" style="flex:0 0 40px">✕</button>
+          <button data-tab="storms" class="on">Storms</button><button data-tab="warnings">Warnings</button><button data-tab="tornadoes">Tornadoes</button><button data-tab="watches">Watches</button><button data-tab="log">Log</button><button id="ops-x" title="Close panel" style="flex:0 0 40px">✕</button>
         </div>
         <div id="ops-body"></div>
       </aside>
@@ -101,7 +108,7 @@
         <div class="maptitle" id="poly-title">Every warning polygon</div>
         <div class="panel legendbox" id="poly-legend"></div>
         <div class="panel inspector" id="poly-inspect" hidden></div>
-        <div class="credit">AtmosX · Simulated Weather</div>
+        <div class="credit">AtmosX · simulated weather</div>
       </div>
     </section>
 
@@ -137,7 +144,7 @@
     </section>
   </main>
 
-  <footer id="ticker"><span class="chip" id="tk-chip">READY</span><span class="text" id="tk-text">Simulation loaded. Press play to begin.</span><span class="simonly">SIMULATED · NOT A REAL ALERT</span></footer>
+  <footer id="ticker"><span class="chip" id="tk-chip">READY</span><span class="text" id="tk-text">Simulation loaded. Press play to begin.</span><span class="simonly"><b class="wm">Atmos<i>X</i></b>Simulated · not a real alert</span></footer>
 </div>
 
 <div id="modal" hidden><div class="mbox" id="mbox"></div></div>

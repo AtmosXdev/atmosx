@@ -3,6 +3,7 @@
 import { app, setOutlook, regenOutlook } from '../app/state.js';
 import { MapView } from '../map/MapView.js';
 import { PROB_LEVELS, PROB_COLORS, CAT_COLORS, CAT_SHORT, outlookRisk, chasersInRisk, stampAreas, discussionText } from '../sim/outlook.js';
+import { outlookBBox as _obb } from '../sim/outlook.js';
 import { RISK_NAMES, RISK_TEXT, SETUPS, EXPERIENCE } from '../sim/scenario.js';
 import { GEO } from '../geo/geodata.js';
 import { chaikin, esc, fmtDate, localToUtc, pointInPoly, polyBBox } from '../util/core.js';
@@ -139,7 +140,11 @@ export function renderSide() {
   bind('fd-date', v => { o.date = v; headerText(); }); bind('fd-setup', v => o.setup = v);
   bind('fd-timing', v => o.timing = v); bind('fd-disc', v => o.discussion = v);
   $('fd-write').onclick = () => { draft.risk = outlookRisk(draft); draft.discussion = discussionText(draft, app.sim.scenario); $('fd-disc').value = draft.discussion; commit(true); };
-  $('fd-restart').onclick = () => { commit(true); app.sim.reset(); app.bus.emit('reset'); note('Restarted. Storms will now form inside your risk areas. Go to Radar and press Play.'); };
+  $('fd-restart').onclick = () => {
+    commit(true);
+    // the day now centers on the redrawn outlook (map framing, chasers, forecast office)
+    const bb = _obb(app.sim.outlook); if (bb) app.sim.scenario.region = { ...app.sim.scenario.region, lon: +((bb[0] + bb[2]) / 2).toFixed(3), lat: +((bb[1] + bb[3]) / 2).toFixed(3) };
+    app.sim.reset(); app.bus.emit('reset'); note('Restarted. Storms will now form inside your risk areas. Go to Radar and press Play.'); };
   $('fd-auto').onclick = () => { push(); draft = regenOutlook(); changed(); note('Rebuilt from the scenario.'); };
   $('fd-revert').onclick = () => { if (!original) return; push(); draft = clone(original); changed(); note('Put back the outlook you had before editing. Use Undo to bring your edits back.'); };
 }

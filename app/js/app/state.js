@@ -17,7 +17,7 @@ export const app = {
   follow: true,
   selected: null,           // {kind:'storm'|'warning'|'tornado', id}
   opsOpen: false,
-  layers: { counties: true, roads: true, cities: true, warnings: true, svr: true, minor: true, tracks: true, storms: true, lightning: true, chasers: true, radar: true },
+  layers: { counties: true, roads: true, cities: true, warnings: true, svr: true, minor: true, watches: true, mds: true, tracks: true, storms: true, lightning: true, chasers: true, radar: true },
   dirtyScenario: false,
 };
 

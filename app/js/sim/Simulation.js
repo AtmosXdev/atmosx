@@ -8,6 +8,7 @@ import { tryGenesis, updateTornado, spawnTornado, endTornado, efFromWind } from 
 import { autoWarn, expireWarnings, issueWarning, WTYPES, wkey } from './warnings.js';
 import { generateStrikes } from './lightning.js';
 import { createChasers, updateChasers } from './chasers.js';
+import { initWatches, updateWatches } from './watches.js';
 
 export const DT = 10; // seconds per tick
 
@@ -30,8 +31,9 @@ export class Simulation {
     this.tornadoes = []; this.tornadoById = new Map(); this.tornadoSeq = 0;
     this.warnings = []; this.warningById = new Map(); this.warningSeq = 0;
     this.strikes = []; this.chasers = []; this.logs = []; this.applied = new Set();
-    this.geoCities = GEO.cities;
+    this.geoCities = GEO.cities.filter(c => !c.ca); // US only for warning towns and emergencies
     this.plan = this.makePlan();
+    initWatches(this);
     createChasers(this, 6 + sc.risk * 3);
   }
 
@@ -43,7 +45,11 @@ export class Simulation {
   makePlan() {
     const sc = this.scenario, o = this.outlook, rng = mulberry32((sc.seed * 2654435761) >>> 0);
     const plan = []; const risk = Math.max(1, outlookRisk(o) || sc.risk);
-    const bb = outlookBBox(o); if (!bb) return plan;
+    // Everything is placed from the outlook as it is now, never from where the scenario started,
+    // so a redrawn outlook moves all of the day's weather with it.
+    const bb = outlookBBox(o) || (o.tstm && o.tstm.length ? polyBBox(o.tstm.flatMap(c => c.ring)) : null);
+    if (!bb) return plan;
+    const cx = (bb[0] + bb[2]) / 2, cy = (bb[1] + bb[3]) / 2;
     const n = Math.round((5 + risk * 4.5) * sc.stormScale);
     const qlcs = /QLCS/.test(sc.setup);
     const dir = sc.motion.dir, spd = sc.motion.spd;
@@ -54,7 +60,10 @@ export class Simulation {
         if (!c) continue; const w = c * c * rng();
         if (w > bw) { bw = w; best = [lon, lat]; }
       }
-      return best || [sc.region.lon, sc.region.lat];
+      if (best) return best;
+      const top = o.categorical.slice().sort((a, b) => b.level - a.level)[0];          // tiny areas: use the middle of the highest risk
+      if (top) { const b = polyBBox(top.ring); return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]; }
+      return [cx, cy];
     };
     const addStorm = (t, lon, lat, type, life, extra) => {
       // shift upstream so the mature phase crosses the sampled spot
@@ -102,10 +111,13 @@ export class Simulation {
     // ---- other weather: scattered pop-up storms and/or large areas of light rain ----
     let bg = sc.background || 'auto';
     if (bg === 'auto') { const r = rng(); bg = qlcs || /Cold/.test(sc.setup) ? (r < 0.55 ? 'both' : 'scattered') : (r < 0.7 ? 'scattered' : 'both'); }
-    const { lon: rx, lat: ry } = sc.region;
+    const rx = cx, ry = cy;
     if (bg !== 'none' && bg !== 'rain') {
       // pop-up storms form inside the TSTM (general thunderstorm) areas, in clusters, mostly in the afternoon
-      const areas = (o.tstm && o.tstm.length ? o.tstm : generateOutlook(sc).tstm).map(c => ({ ring: c.ring, bb: polyBBox(c.ring) }));
+      // an empty TSTM list means none (the user cleared it); only outlooks saved before TSTM existed get one made,
+      // and that one is centered on the current risk areas
+      const tst = Array.isArray(o.tstm) ? o.tstm : generateOutlook({ ...sc, region: { ...sc.region, lon: cx, lat: cy } }).tstm;
+      const areas = tst.map(c => ({ ring: c.ring, bb: polyBBox(c.ring) }));
       const sqmi = a => (a.bb[2] - a.bb[0]) * 55 * (a.bb[3] - a.bb[1]) * 69 * 0.7;
       for (const ar of areas) {
         const zones = Math.max(1, Math.round(sqmi(ar) / 140000));
@@ -183,7 +195,7 @@ export class Simulation {
     }
     generateStrikes(this, DT);
     updateChasers(this, DT);
-    if (this.t % 60 === 0) { if (this.scenario.autoWarn) autoWarn(this); expireWarnings(this); }
+    if (this.t % 60 === 0) { if (this.scenario.autoWarn) { autoWarn(this); updateWatches(this); } expireWarnings(this); }
     // retire dead storms
     if (this.storms.some(s => !s.alive)) {
       for (const s of this.storms) if (!s.alive) { this.pastStorms.push(s); if (s.tornadoId) { const t = this.tornadoById.get(s.tornadoId); if (t) endTornado(this, t, s); } }
@@ -197,7 +209,7 @@ export class Simulation {
   activeTornadoes() { return this.tornadoes.filter(t => t.active); }
   allStorms() { return [...this.storms, ...this.pastStorms]; }
   counts() {
-    const a = this.activeWarnings(); const c = { TOR: 0, PDS: 0, TORE: 0, SVR: 0, FFW: 0, SPS: 0 };
+    const a = this.activeWarnings(); const c = { TOR: 0, PDS: 0, TORE: 0, SVR: 0, SMW: 0, FFW: 0, SPS: 0 };
     for (const w of a) {
       if (w.type === 'TOR') { c.TOR++; if (w.tag === 'pds') c.PDS++; if (w.tag === 'emergency') c.TORE++; }
       else c[w.type]++;

@@ -1,16 +1,18 @@
 // Operations drawer: storm list/details, warnings (incl. manual issuance), tornadoes, event log.
 import { app } from '../app/state.js';
-import { esc, compass, fmtClock, fmtCountdown, fmtDur } from '../util/core.js';
+import { esc, compass, fmtClock, fmtDate, fmtCountdown, fmtDur, localParts } from '../util/core.js';
 import { describeLocation, nearTown, GEO } from '../geo/geodata.js';
 import { stormCategory, maxDbz, mesoPos, HOOK_NAMES } from '../sim/storms.js';
 import { WTYPES, wkey } from '../sim/warnings.js';
+import { WATCH_TYPES, MD_COLOR } from '../sim/watches.js';
+import { formatCounties } from '../geo/geodata.js';
 import { efFromWind, dmgEF, EF_COLORS, EF_LABEL } from '../sim/tornadoes.js';
 import { lightningStats } from '../sim/lightning.js';
 import { select, centerOn, startTool, setFollow } from '../views/radarView.js';
 import { openSurvey } from '../views/survey.js';
 
 const $ = id => document.getElementById(id);
-let tab = 'storms', pressed = false, lastHtml = '';
+let tab = 'storms', pressed = false, lastHtml = '', openItem = null;
 const CAT_COLOR = { rain: '#3a8a5a', tornadic: '#ff3b3b', rotating: '#ffd21a', severe: '#ff9a3a', strong: '#4aa8ff', weak: '#666' };
 
 export function initOps() {
@@ -37,7 +39,7 @@ function renderStatic() {
       <div class="grid2"><label class="field">Type<select id="mw-type">
         <option value="TOR|radar">Tornado Warning (radar)</option><option value="TOR|observed">Tornado Warning (observed)</option>
         <option value="TOR|pds">PDS Tornado Warning</option><option value="TOR|emergency">Tornado Emergency</option>
-        <option value="SVR">Severe Thunderstorm Warning</option><option value="FFW">Flash Flood Warning</option><option value="SPS">Special Weather Statement</option></select></label>
+        <option value="SVR">Severe Thunderstorm Warning</option><option value="SMW">Special Marine Warning</option><option value="FFW">Flash Flood Warning</option><option value="SPS">Special Weather Statement</option></select></label>
       <label class="field">Duration (min)<input id="mw-dur" type="number" min="5" max="360" value="30"></label></div>
       <div class="grid2"><label class="field">Issuing office<select id="mw-office"><option value="">Nearest office</option>${GEO.offices.map(o => `<option value="${o.id}">${o.id} · ${esc(o.name)}</option>`).join('')}</select></label>
       <label class="field">Attach to storm<select id="mw-storm"><option value="">None</option>${app.sim.storms.filter(s => s.intensity > 0.2).map(s => `<option value="${s.id}">${s.id} · ${esc(nearTown(s.lon, s.lat))}</option>`).join('')}</select></label></div>
@@ -54,13 +56,13 @@ function renderStatic() {
     $('auto-warn').onchange = e => { app.sim.scenario.autoWarn = e.target.checked; };
   } else s.innerHTML = '';
 }
-function syncForm() { const v = $('mw-type')?.value || ''; const d = $('mw-dur'); if (!d) return; d.value = v.startsWith('TOR') ? 30 : v === 'SVR' ? 45 : v === 'FFW' ? 180 : 45; }
+function syncForm() { const v = $('mw-type')?.value || ''; const d = $('mw-dur'); if (!d) return; d.value = v.startsWith('TOR') ? 30 : v === 'SVR' ? 45 : v === 'FFW' ? 180 : v === 'SMW' ? 45 : 45; }
 
 export function render(force) {
   if (!app.opsOpen || !app.sim) return;
   if (!$('ops-dyn')) renderStatic();
   if (pressed && !force) return;
-  const html = tab === 'storms' ? stormsHtml() : tab === 'warnings' ? warningsHtml() : tab === 'tornadoes' ? tornadoesHtml() : logHtml();
+  const html = tab === 'storms' ? stormsHtml() : tab === 'warnings' ? warningsHtml() : tab === 'tornadoes' ? tornadoesHtml() : tab === 'watches' ? watchesHtml() : logHtml();
   if (html !== lastHtml || force) { $('ops-dyn').innerHTML = html; lastHtml = html; }
 }
 
@@ -103,7 +105,7 @@ National Weather Service ${w.office.name} (simulated)
 Issued ${fmtClock(sim.utc(w.issued), z())} · Expires ${fmtClock(sim.utc(w.expires), z())}
 
 For: ${w.counties}
-${w.loc ? `\nAt ${fmtClock(sim.utc(w.issued), z())}, ${w.type === 'TOR' ? (w.tag === 'radar' ? 'a severe thunderstorm capable of producing a tornado' : 'a confirmed tornado') : w.type === 'SVR' ? 'a severe thunderstorm' : w.type === 'FFW' ? 'heavy rain' : 'a strong thunderstorm'} was located ${w.loc}${w.motion ? `, moving ${w.motion}` : ''}.\n` : ''}
+${w.loc ? `\nAt ${fmtClock(sim.utc(w.issued), z())}, ${w.type === 'TOR' ? (w.tag === 'radar' ? 'a severe thunderstorm capable of producing a tornado' : 'a confirmed tornado') : w.type === 'SVR' ? 'a severe thunderstorm' : w.type === 'FFW' ? 'heavy rain' : w.type === 'SMW' ? 'a strong thunderstorm over the water' : 'a strong thunderstorm'} was located ${w.loc}${w.motion ? `, moving ${w.motion}` : ''}.\n` : ''}
 HAZARD...${w.hazard}
 SOURCE...${w.source}
 IMPACT...${w.impact}${w.towns.length ? `\n\nLocations impacted include ${w.towns.join(', ')}.` : ''}${w.note ? `\n\n${w.note}` : ''}${w.upgrades.length ? `\n\nUpgrades: ${w.upgrades.map(u => `${fmtClock(sim.utc(u.t), z())} ${WTYPES[u.from].short}→${WTYPES[u.to].short}`).join(', ')}` : ''}`;
@@ -153,13 +155,99 @@ function tornadoesHtml() {
   return h;
 }
 
+// ---- watches and mesoscale discussions ----
+const SIM_TAG = '*** SIMULATED — NOT A REAL PRODUCT ***';
+const part = (sim, t) => { const hr = localParts(sim.utc(t), z()).d.getUTCHours(); return hr < 12 ? 'morning' : hr < 18 ? 'afternoon' : 'evening'; };
+function watchText(w) {
+  const sim = app.sim; const T = WATCH_TYPES[w.kind]; const cs = w.counties.map(i => GEO.countyList[i]);
+  const when = `${fmtClock(sim.utc(w.issued), z())} ${fmtDate(sim.utc(w.issued), z())}`;
+  if (w.kind === 'FFA') return `${SIM_TAG}
+FLOOD WATCH
+National Weather Service
+${when}
+
+...FLOOD WATCH IN EFFECT THROUGH ${fmtClock(sim.utc(w.expires), z()).toUpperCase()}...
+
+* WHAT...Flooding caused by excessive rainfall is possible.
+
+* WHERE...Portions of ${w.area}.
+
+* WHEN...Through ${fmtClock(sim.utc(w.expires), z())}.
+
+* IMPACTS...Excessive runoff may result in flooding of rivers, creeks, streams, and other low-lying and flood-prone locations. Creeks and streams may rise out of their banks.
+
+* ADDITIONAL DETAILS...${w.threats[0]}.
+
+PRECAUTIONARY/PREPAREDNESS ACTIONS...
+You should monitor later forecasts and be alert for possible Flood Warnings. Those living in areas prone to flooding should be prepared to take action should flooding develop.
+
+Counties (${w.nCounties}): ${formatCounties(cs)}`;
+  return `${SIM_TAG}
+URGENT - IMMEDIATE BROADCAST REQUESTED
+${T.name} Number ${w.num}
+NWS Storm Prediction Center Norman OK
+${when}
+${w.pds ? '\nTHIS IS A PARTICULARLY DANGEROUS SITUATION\n' : ''}
+The NWS Storm Prediction Center has issued a
+
+* ${T.name} for portions of
+  ${w.area}
+
+* Effective this ${part(sim, w.issued)} from ${fmtClock(sim.utc(w.issued), z())} until ${fmtClock(sim.utc(w.expires), z())}.
+
+* Primary threats include...
+${w.threats.map(t => '  ' + t).join('\n')}
+
+SUMMARY...${w.kind === 'TOA' ? 'Supercells capable of producing tornadoes, large hail and damaging winds are expected to develop and move across the watch area this ' + part(sim, w.issued) + '.' : 'Organized thunderstorms capable of large hail and damaging winds are expected to move across the watch area.'}
+
+REMEMBER...A ${T.name} means conditions are favorable for ${w.kind === 'TOA' ? 'tornadoes and severe thunderstorms' : 'severe thunderstorms'} in and close to the watch area. Persons in these areas should be on the lookout for threatening weather conditions and listen for later statements and possible warnings.
+
+Counties (${w.nCounties}): ${formatCounties(cs)}`;
+}
+function mdText(m) {
+  const sim = app.sim; const U = t => { const d = new Date(sim.utc(t)); return String(d.getUTCDate()).padStart(2, '0') + String(d.getUTCHours()).padStart(2, '0') + String(d.getUTCMinutes()).padStart(2, '0') + 'Z'; };
+  const concern = m.kind === 'continues' ? `Tornado Watch ${m.watchNum}...` : m.kind === 'watch-unlikely' ? 'Severe potential...Watch unlikely' : `Severe potential...${m.pds ? 'PDS ' : ''}${WATCH_TYPES[m.watchKind].name} likely`;
+  return `${SIM_TAG}
+Mesoscale Discussion ${String(m.num).padStart(4, '0')}
+NWS Storm Prediction Center Norman OK
+${fmtClock(sim.utc(m.issued), z())} ${fmtDate(sim.utc(m.issued), z())}
+
+Areas affected...${m.area[0].toUpperCase() + m.area.slice(1)}
+
+Concerning...${concern}
+
+Valid ${U(m.issued)} - ${U(m.expires)}
+${m.prob != null ? `\nProbability of Watch Issuance...${m.prob} percent\n` : ''}
+SUMMARY...${m.summary}`;
+}
+function watchesHtml() {
+  const sim = app.sim; const ws = (sim.watches || []).slice().reverse(), ms = (sim.mds || []).slice().reverse();
+  const act = ws.filter(w => w.status === 'active'), am = ms.filter(m => m.status === 'active');
+  const row = (id, col, title, sub, text, dark) => `<div class="item witem${openItem === id ? ' sel' : ''}" data-act="wopen" data-id="${id}" style="border-left-color:${col}"><b style="color:${col}">${esc(title)}</b><small>${esc(sub)}</small>${openItem === id ? `<pre class="wtext">${esc(text)}</pre>` : ''}</div>`;
+  const wrow = w => row(w.id, WATCH_TYPES[w.kind].color, `${w.pds ? 'PDS ' : ''}${WATCH_TYPES[w.kind].name}${w.num ? ' ' + w.num : ''}`, `${w.status === 'active' ? 'until ' + fmtClock(sim.utc(w.expires), z()) : 'expired'} · ${w.nCounties} counties · ${w.area}`, watchText(w));
+  const mrow = m => row(m.id, MD_COLOR, `Mesoscale Discussion ${m.num}`, `${m.kind === 'watch-unlikely' ? 'Watch unlikely' : m.kind === 'continues' ? 'Watch ' + m.watchNum + ' continues' : `${WATCH_TYPES[m.watchKind].short.replace(' WATCH', '')} watch likely · ${m.prob}%`} · ${fmtClock(sim.utc(m.issued), z())} · ${m.area}`, mdText(m));
+  const old = [...ws.filter(w => w.status !== 'active'), ...ms.filter(m => m.status !== 'active')].sort((a, b) => b.issued - a.issued).slice(0, 12);
+  return `<div class="sec"><h3>${act.length} active watch${act.length === 1 ? '' : 'es'} · ${am.length} mesoscale discussion${am.length === 1 ? '' : 's'}</h3>
+    ${act.map(wrow).join('')}${am.map(mrow).join('')}${!act.length && !am.length ? '<div class="empty">No watches or discussions yet. They are issued ahead of severe storms.</div>' : ''}</div>
+    ${old.length ? `<div class="sec"><h3>Earlier</h3>${old.map(x => x.ring ? mrow(x) : wrow(x)).join('')}</div>` : ''}
+    <p class="note" style="padding:0 12px">Click one to read it. Watches, discussions and all text here are simulated.</p>`;
+}
+
 function logHtml() {
   const sim = app.sim; const l = sim.logs.filter(e => e.kind !== 'CHASER').slice(-250).reverse(); const ls = lightningStats(sim);
   return `<div class="sec"><h3>${sim.logs.length} events · ${ls.flashPerMin} flashes/min total</h3>${l.map(e => `<div class="logline" data-act="ref" data-ref='${esc(JSON.stringify(e.ref))}'><time>${fmtClock(sim.utc(e.t), z()).replace(/ [A-Z]{3}$/, '')}</time><span>${esc(e.text)}</span></div>`).join('') || '<div class="empty">Nothing has happened yet.</div>'}</div>`;
 }
 
+function centerWatch(id) {
+  const sim = app.sim; const w = (sim.watches || []).find(x => x.id === id), m = (sim.mds || []).find(x => x.id === id);
+  let pts = w ? w.counties.map(i => [GEO.countyList[i].lon, GEO.countyList[i].lat]) : m ? m.ring : null; if (!pts?.length) return;
+  const c = pts.reduce((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
+  setFollow(false); centerOn(c[0], c[1], 6.4);
+}
+export function showWatch(id) { openItem = id; openOps(true); setTab('watches'); centerWatch(id); }
 export function selectRef(ref) {
   if (!ref) return;
+  if (ref.watch || ref.md) { showWatch(ref.watch || ref.md); return; }
   if (ref.tornado) select({ kind: 'tornado', id: ref.tornado });
   else if (ref.warning) select({ kind: 'warning', id: ref.warning });
   else if (ref.storm) select({ kind: 'storm', id: ref.storm });
@@ -180,6 +268,7 @@ function onAction(e) {
   else if (a === 'survey') openSurvey(sim.tornadoById.get(el.dataset.id));
   else if (a === 'spawn') startTool({ kind: 'spawn', type: el.dataset.type });
   else if (a === 'ref') { try { selectRef(JSON.parse(el.dataset.ref)); } catch { } }
+  else if (a === 'wopen') { const id = el.dataset.id; openItem = openItem === id ? null : id; if (openItem) centerWatch(id); render(true); }
   else if (a === 'draw-warning') {
     const [type, tag] = $('mw-type').value.split('|');
     startTool({ kind: 'warning', pts: [], cfg: { type, tag, key: tag || type, durMin: Math.max(5, +$('mw-dur').value || 30), office: $('mw-office').value, desc: $('mw-desc').value.trim(), stormId: $('mw-storm').value } });

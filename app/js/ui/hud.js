@@ -3,6 +3,8 @@ import { app } from '../app/state.js';
 import { fmtClock, fmtDate, fmtCountdown, fmtDur, compass, esc } from '../util/core.js';
 import { RISK_NAMES, RISK_TEXT } from '../sim/scenario.js';
 import { WTYPES, wkey } from '../sim/warnings.js';
+import { WATCH_TYPES } from '../sim/watches.js';
+import { updateSound } from './sound.js';
 import { efFromWind, dmgEF, EF_COLORS, EF_LABEL } from '../sim/tornadoes.js';
 import { describeLocation, nearTown } from '../geo/geodata.js';
 import { REF, VEL, CC, cssColor } from '../radar/colortables.js';
@@ -40,11 +42,13 @@ export function updateHud(view) {
   const sim = app.sim; if (!sim) return;
   const c = sim.counts(); const r = sim.risk(); const f = sim.focus(); const z = app.zone;
   // risk panel
-  const rn = $('risk-name'); set('risk-name', (RISK_NAMES[r] || 'No').toUpperCase() + ' RISK'); rn.style.color = RISK_TEXT[r];
-  set('risk-active', `Active:  TOR ${c.TOR}  ·  PDS ${c.PDS}  ·  TOR-E ${c.TORE}  ·  SVR ${c.SVR}`);
+  set('risk-name', (RISK_NAMES[r] || 'No').toUpperCase() + ' RISK'); $('hud-risk').style.setProperty('--risk', RISK_TEXT[r]);
+  const ra = `<span><b>${c.TOR}</b>TOR</span><span><b>${c.PDS}</b>PDS</span><span><b>${c.TORE}</b>TOR-E</span><span><b>${c.SVR}</b>SVR</span>`; if ($('risk-active').dataset.h !== ra) { $('risk-active').innerHTML = ra; $('risk-active').dataset.h = ra; }
   set('risk-obs', `Observed:  ${c.ground} on the ground`);
   const ls = lightningStats(sim);
-  set('risk-sub', `FFW ${c.FFW} · SPS ${c.SPS} · ${ls.cg5} CG strikes / 5 min · ${c.total} tornado${c.total === 1 ? '' : 'es'} so far`);
+  const wa = (sim.watches || []).filter(w => w.status === 'active'), nm = (sim.mds || []).filter(m => m.status === 'active').length;
+  const wtxt = wa.length || nm ? `Watches: ${['TOA', 'SVA', 'FFA'].map(k => { const l = wa.filter(w => w.kind === k); return l.length ? `${k === 'TOA' ? 'TOR' : k === 'SVA' ? 'SVR' : 'Flood'} ${k === 'FFA' ? l.length : l.map(w => w.num).join(', ')}` : ''; }).filter(Boolean).join(' · ') || 'none'}${nm ? ` · MDs ${nm}` : ''} · ` : '';
+  set('risk-sub', `${wtxt}FFW ${c.FFW} · SPS ${c.SPS}${c.SMW ? ` · SMW ${c.SMW}` : ''} · ${ls.cg5} CG strikes / 5 min · ${c.total} tornado${c.total === 1 ? '' : 'es'} so far`);
   // accent + frame
   const accent = f ? WTYPES[wkey(f.warning)].color : '#6b7682';
   if (accent !== lastAccent) { document.documentElement.style.setProperty('--accent', accent); lastAccent = accent; }
@@ -81,18 +85,19 @@ export function updateHud(view) {
   if (ts.textContent !== tsv) { ts.textContent = tsv; ts.className = app.playing ? '' : 'paused'; }
   set('t-clock', `${fmtClock(sim.utc(), z)}  ·  ${fmtDate(sim.utc(), z)}`);
   const left = sim.endT - sim.t;
-  set('e-line', `${sim.done ? 'Scenario ended' : 'Scenario ends in ' + fmtDur(left)}  |  Targeted warning expires in`);
+  set('e-line', `${sim.done ? 'Day over' : 'Day ends in ' + fmtDur(left)}  ·  Warning expires in`);
   const ec = $('e-count'); set('e-count', f ? fmtCountdown(f.warning.expires - sim.t) : '--:--');
   ec.style.color = f ? (wkey(f.warning) === 'emergency' ? '#ffffff' : wkey(f.warning) === 'SVR' ? '#ffd35a' : '#ff7a7a') : '#777';
   updateTicker();
+  updateSound(view);
 }
 
 // ---- ticker ----
 const CHIP = {
   NEW: ['NEW', null], PDS: ['PDS', '#ff4fc8'], EMERGENCY: ['EMERGENCY', '#b14dff'], UPGRADE: ['UPGRADE', '#ff2a2a'], VIOLENT: ['VIOLENT', '#ff4a4a'],
-  TOUCHDOWN: ['TORNADO', '#ff8c1a'], CHASER: ['CHASER', '#3a7bff'], LIFTED: ['LIFTED', '#5d6670'], STORM: ['STORM', '#5d6670'],
+  TOUCHDOWN: ['TORNADO', '#ff8c1a'], WATCH: ['WATCH', '#c4121f'], MD: ['MESO DISC', '#b48cff'], CHASER: ['CHASER', '#3a7bff'], LIFTED: ['LIFTED', '#5d6670'], STORM: ['STORM', '#5d6670'],
 };
-const PRI = { EMERGENCY: 9, VIOLENT: 8, PDS: 7, UPGRADE: 6, TOUCHDOWN: 6, NEW: 4, CHASER: 5, LIFTED: 3, STORM: 2 };
+const PRI = { WATCH: 5, MD: 4, EMERGENCY: 9, VIOLENT: 8, PDS: 7, UPGRADE: 6, TOUCHDOWN: 6, NEW: 4, CHASER: 5, LIFTED: 3, STORM: 2 };
 let tkIndex = 0, queue = [], shownAt = 0, current = null;
 export function resetTicker() { tkIndex = app.sim ? app.sim.logs.length : 0; queue = []; current = null; shownAt = 0; setTicker('READY', '#3a7bff', 'Scenario loaded. Press play to begin.'); }
 function setTicker(label, color, text) { set('tk-chip', label); $('tk-chip').style.background = color; set('tk-text', text); }
@@ -101,7 +106,7 @@ function updateTicker() {
   if (tkIndex > logs.length) tkIndex = 0;
   for (; tkIndex < logs.length; tkIndex++) {
     const l = logs[tkIndex]; if (!CHIP[l.kind] || l.kind === 'CHASER') continue;
-    if (l.kind === 'NEW' && (l.ref.kind === 'SPS' || l.ref.kind === 'FFW') && queue.length > 2) continue;
+    if (l.kind === 'NEW' && (l.ref.kind === 'SPS' || l.ref.kind === 'FFW' || l.ref.kind === 'SMW') && queue.length > 2) continue;
     queue.push(l);
   }
   if (queue.length > 6) { queue.sort((a, b) => PRI[b.kind] - PRI[a.kind] || b.n - a.n); queue = queue.slice(0, 6).sort((a, b) => a.n - b.n); }
@@ -113,7 +118,8 @@ function updateTicker() {
     current = queue.shift(); shownAt = now;
     let [label, color] = CHIP[current.kind];
     if (current.kind === 'NEW') color = current.ref.kind ? (WTYPES[current.ref.kind]?.color || '#ff2a2a') : '#ff2a2a';
-    const dark = current.kind === 'NEW' && ['SVR', 'SPS', 'FFW'].includes(current.ref.kind);
+    if (current.kind === 'WATCH') color = WATCH_TYPES[current.ref.kind]?.color || color;
+    const dark = (current.kind === 'NEW' && ['SVR', 'SPS', 'FFW', 'SMW'].includes(current.ref.kind)) || current.kind === 'MD' || (current.kind === 'WATCH' && current.ref.kind === 'SVA');
     setTicker(label, color, `${current.text}`); $('tk-chip').style.color = dark ? '#111' : '#fff';
     $('ticker').dataset.ref = JSON.stringify(current.ref);
   } else if (!queue.length && current && now - shownAt > 9000) {

@@ -9,7 +9,7 @@ import { openSurvey } from './survey.js';
 
 const $ = id => document.getElementById(id);
 let pv, tv; let pSel = null; let fitted = { p: null, t: null };
-const pFilter = { radar: true, observed: true, pds: true, emergency: true, SVR: false, FFW: false, SPS: false, tracks: true };
+const pFilter = { radar: true, observed: true, pds: true, emergency: true, SVR: false, SMW: false, FFW: false, SPS: false, tracks: true };
 const tFilter = { '-1': true, 0: true, 1: true, 2: true, 3: true, 4: true, 5: true };
 
 export function initArchiveViews() {
@@ -50,7 +50,7 @@ export function framePolygons(now) {
 }
 function legendP() {
   const ws = app.sim.warnings; const n = k => ws.filter(w => wkey(w) === k).length;
-  const rows = [['radar', 'Tornado Warnings (radar)'], ['observed', 'Tornado Warnings (observed)'], ['pds', 'PDS'], ['emergency', 'Tornado Emergencies'], ['SVR', 'Severe T-storm Warnings'], ['FFW', 'Flash Flood Warnings'], ['SPS', 'Special Weather Statements']];
+  const rows = [['radar', 'Tornado Warnings (radar)'], ['observed', 'Tornado Warnings (observed)'], ['pds', 'PDS'], ['emergency', 'Tornado Emergencies'], ['SVR', 'Severe T-storm Warnings'], ['SMW', 'Special Marine Warnings'], ['FFW', 'Flash Flood Warnings'], ['SPS', 'Special Weather Statements']];
   const total = rows.filter(([k]) => pFilter[k]).reduce((a, [k]) => a + n(k), 0);
   const html = `<h4>${total} warning polygon${total === 1 ? '' : 's'}</h4>${rows.map(([k, l]) => `<label><input type="checkbox" data-k="${k}" ${pFilter[k] ? 'checked' : ''}><i style="background:${WTYPES[k].color}"></i>${n(k)}  ${l}</label>`).join('')}<label><input type="checkbox" data-k="tracks" ${pFilter.tracks ? 'checked' : ''}><i style="background:#fff;height:2px"></i>tornado tracks</label>`;
   const el = $('poly-legend'); if (el._h !== html) { el.innerHTML = html; el._h = html; }

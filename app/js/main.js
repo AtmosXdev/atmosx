@@ -12,6 +12,7 @@ import { closeSurvey } from './views/survey.js';
 import { getSaved, prefs, autosave } from './ui/storage.js';
 import { snapshot } from './app/state.js';
 import { initUpdater, isDesktop, appVersion, checkNow, onVersion } from './ui/updater.js';
+import { initSound, soundCfg, saveSound, play } from './ui/sound.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = ['radar', 'history', 'polygons', 'tracks', 'outlook', 'forecast'];
@@ -34,6 +35,8 @@ function setLoad(p) {
   }, 50);
 }
 async function boot() {
+  applyTheme(prefs.get().theme); // before anything is shown
+  initSound();
   satReady = loadSatellite();
   try {
     await loadGeo(n => setLoad(Math.min(70, n / 499688 * 70)));
@@ -121,6 +124,7 @@ function wireBar() {
     else if (e.key === 'r' || e.key === 'R') resetSim();
     else if (e.key === 'o' || e.key === 'O') openOps();
     else if (e.key === 'f' || e.key === 'F') setFollow(!app.follow);
+    else if (e.key === 'm' || e.key === 'M') { soundCfg.on = !soundCfg.on; saveSound(); flashNote(soundCfg.on ? 'Sound on' : 'Sound muted'); if (soundCfg.on) play('sps'); }
     else if (e.key === '1') setMode('VEL'); else if (e.key === '2') setMode('REF'); else if (e.key === '3') setMode('CC');
     else if (e.key === '+' || e.key === '=') stepSpeed(1); else if (e.key === '-') stepSpeed(-1);
   });
@@ -139,16 +143,42 @@ const SPEEDS = [1, 5, 10, 20, 60];
 function setSpeed(v) { app.speed = v; document.querySelectorAll('#speeds button').forEach(b => b.classList.toggle('on', +b.dataset.s === v)); }
 function stepSpeed(d) { const i = Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(app.speed) + d)); setSpeed(SPEEDS[i]); }
 
-const LAYERS = [['radar', 'Radar'], ['warnings', 'Tornado warnings'], ['svr', 'Severe thunderstorm warnings'], ['minor', 'Flash flood / special statements'], null,
+const LAYERS = [['radar', 'Radar'], ['warnings', 'Tornado warnings'], ['svr', 'Severe thunderstorm warnings'], ['minor', 'Flash flood / special statements'], ['watches', 'Watches (tornado, severe, flood)'], ['mds', 'Mesoscale discussions'], null,
   ['storms', 'Storm tracking'], ['tracks', 'Tornado paths'], ['lightning', 'Lightning'], null, ['counties', 'County borders'], ['roads', 'Highways'], ['cities', 'City labels']];
+// Interface themes (Settings → Interface). 'broadcast' is the default look.
+export const THEMES = [
+  ['broadcast', 'TV broadcast', 'Bold banners', 'linear-gradient(135deg,#2560d8 0 50%,#e11b2e 50% 70%,#ffc72c 70%)'],
+  ['classic', 'Classic', 'Original AtmosX', 'linear-gradient(135deg,#24282e 0 60%,#ff4fc8 60%)'],
+  ['glass', 'Storm-ops glass', 'See-through, cyan', 'linear-gradient(135deg,#0b1a24 0 55%,#35e0ff 55%)'],
+  ['terminal', 'Retro terminal', 'Green on black', 'linear-gradient(135deg,#000 0 55%,#7dff8a 55% 78%,#ffb000 78%)'],
+  ['light', 'Light', 'White and blue', 'linear-gradient(135deg,#fff 0 60%,#1f6feb 60%)'],
+];
+export function applyTheme(t) {
+  if (!THEMES.some(x => x[0] === t)) t = 'broadcast';
+  app.theme = t;
+  if (t === 'broadcast') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+}
 function buildLayers() {
-  $('layers-menu').innerHTML = LAYERS.map(l => l ? `<label><input type="checkbox" data-l="${l[0]}" ${app.layers[l[0]] ? 'checked' : ''}> ${l[1]}</label>` : '<hr>').join('')
-    + `<hr><div class="zrow">Map style <select id="sel-base">${[['imagery', 'Aerial imagery'], ['live', 'Live satellite + roads (internet)'], ['satellite', 'NASA satellite (low detail)'], ['dark', 'Dark']].map(([v, t]) => `<option value="${v}" ${app.basemap === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`
+  $('layers-menu').innerHTML = `<h4>Interface</h4><div class="themes">${THEMES.map(([id, name, sub, sw]) => `<button type="button" data-theme-pick="${id}" class="${app.theme === id ? 'on' : ''}"><i style="background:${sw}"></i>${name}<small>${sub}</small></button>`).join('')}</div><hr><h4>Map layers</h4>` + LAYERS.map(l => l ? `<label><input type="checkbox" data-l="${l[0]}" ${app.layers[l[0]] ? 'checked' : ''}> ${l[1]}</label>` : '<hr>').join('')
+    + `<hr><h4>Sound</h4>
+      <label><input type="checkbox" data-snd="on" ${soundCfg.on ? 'checked' : ''}> Sound effects <small class="note">(M to mute)</small></label>
+      <div class="zrow">Volume <input type="range" id="snd-vol" min="0" max="1" step="0.05" value="${soundCfg.vol}" style="flex:1;accent-color:var(--hi)"> <button type="button" id="snd-test">Test</button></div>
+      <label><input type="checkbox" data-snd="warnings" ${soundCfg.warnings !== false ? 'checked' : ''}> Warnings</label>
+      <label><input type="checkbox" data-snd="watches" ${soundCfg.watches !== false ? 'checked' : ''}> Watches and discussions</label>`
+    + `<hr><h4>Map</h4><div class="zrow">Map style <select id="sel-base">${[['imagery', 'Aerial imagery'], ['live', 'Live satellite + roads (internet)'], ['satellite', 'NASA satellite (low detail)'], ['dark', 'Dark']].map(([v, t]) => `<option value="${v}" ${app.basemap === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`
     + (isDesktop() ? `<hr><div class="zrow">AtmosX ${appVersion()} <button id="btn-upd" type="button">Check for updates</button></div>` : '')
     + (tileStatus.state === 'blocked' && app.basemap === 'live' ? '<div class="zrow note" style="white-space:normal;max-width:240px">Live imagery is blocked here, so the built-in aerial imagery is shown instead.</div>' : '')
     + `<div class="zrow">Time zone <select id="sel-zone">${['Eastern', 'Central', 'Mountain', 'Pacific'].map(z => `<option ${z === app.zone ? 'selected' : ''}>${z}</option>`).join('')}</select></div>`;
-  $('layers-menu').onclick = e => { if (e.target.id === 'btn-upd') checkNow(); };
+  $('layers-menu').onclick = e => {
+    if (e.target.id === 'btn-upd') checkNow();
+    const tp = e.target.closest('[data-theme-pick]');
+    if (e.target.id === 'snd-test') { e.stopPropagation(); soundCfg.on = true; saveSound(); play('tornado'); buildLayers(); return; }
+    if (tp) { e.stopPropagation(); applyTheme(tp.dataset.themePick); prefs.set({ theme: app.theme }); buildLayers(); } // menu stays open to compare looks
+  };
+  $('layers-menu').oninput = e => { if (e.target.id === 'snd-vol') { soundCfg.vol = +e.target.value; saveSound(); } };
   $('layers-menu').onchange = e => {
+    if (e.target.dataset.snd) { soundCfg[e.target.dataset.snd] = e.target.checked; saveSound(); if (e.target.dataset.snd === 'on' && e.target.checked) play('sps'); return; }
+    if (e.target.id === 'snd-vol') { saveSound(); play('sps'); return; }
     if (e.target.id === 'sel-zone') { app.zone = e.target.value; renderOps(true); return; }
     if (e.target.id === 'sel-base') { app.basemap = e.target.value; prefs.set({ basemap: app.basemap, basemapPicked: true }); return; }
     app.layers[e.target.dataset.l] = e.target.checked; prefs.set({ layers: app.layers }); radarMap.refreshBase();
@@ -172,3 +202,10 @@ function loop(now) {
 
 window.TornadicEarth = app; // handy for debugging in the console
 boot();
+
+// small message that fades out (e.g. "Sound muted")
+function flashNote(text) {
+  let n = document.getElementById('flash-note');
+  if (!n) { n = document.createElement('div'); n.id = 'flash-note'; document.body.appendChild(n); }
+  n.textContent = text; n.classList.remove('out'); clearTimeout(n._t); n._t = setTimeout(() => n.classList.add('out'), 1300);
+}
