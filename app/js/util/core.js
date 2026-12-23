@@ -135,8 +135,8 @@ export function fmtCountdown(sec) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 export function fmtDur(sec) {
-  const h = Math.floor(sec / 3600), m = Math.round(sec % 3600 / 60);
-  return h ? `${h} h ${m} min` : `${m} min`;
+  const tot = Math.round(sec / 60), h = Math.floor(tot / 60), m = tot % 60;
+  return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
 }
 // Convert local date+time strings in a zone to UTC ms
 export function localToUtc(dateStr, timeStr, zone) {

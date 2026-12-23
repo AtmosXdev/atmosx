@@ -13,7 +13,7 @@ export function createStorm(sim, o) {
   const s = {
     id: cellId(i), n: i, type, lon: o.lon, lat: o.lat,
     dir: o.dir, spd: o.spd, baseDir: o.dir, baseSpd: o.spd,
-    born: o.t, life: o.life || rng.range(5400, 13000),
+    born: o.t - (o.age0 || 0), life: o.life || rng.range(5400, 13000),
     maxI: o.maxI ?? rng.range(0.72, 1.0),
     R: type === 'line' ? rng.range(2.5, 4) : type === 'pulse' ? rng.range(2.0, 4.2) : type === 'stratiform' ? rng.range(45, 80) : rng.range(4.5, 8.5),
     lineLen: type === 'line' ? rng.range(14, 26) : 0,
@@ -21,7 +21,7 @@ export function createStorm(sim, o) {
     group: o.group || null, gi: o.gi ?? 0, spdK: o.spdK ?? 1,
     tp: o.tp ?? 0.4, sig: o.sig || 0,
     meso: 0, intensity: 0, tornadoId: null, cooldown: 0, tornadoCount: 0,
-    history: [], alive: true, manual: !!o.manual, sev: o.manual ? true : (o.sev ?? true),
+    history: [], alive: true, manual: !!o.manual, sev: o.sev ?? true,
     hail: 0, gust: 0, flashRate: 0, noise: Math.floor(rng() * 1e6),
     deviated: false, warnedSvr: null, warnedTor: null, spsIssued: false, ffwIssued: false,
   };
@@ -90,7 +90,7 @@ function smooth(x) { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); }
 const lerpTab = (x, tab) => { if (x <= tab[0][0]) return tab[0][1]; for (let i = 1; i < tab.length; i++) if (x <= tab[i][0]) { const [x0, y0] = tab[i - 1], [x1, y1] = tab[i]; return y0 + (y1 - y0) * (x - x0) / (x1 - x0); } return tab.at(-1)[1]; };
 function envAt(sim, s) {
   const o = sim.outlook;
-  if (!o || s.manual) return { i: 1, rot: 1, hail: 9, gust: 200 };
+  if (!o || s.manual) return s.sev ? { i: 1, rot: 1, hail: 9, gust: 200 } : { i: 0.74, rot: 0.05, hail: 0.8, gust: 50 };
   const c = catAt(o, s.lon, s.lat);
   const ph = probAt(o, 'hail', s.lon, s.lat) + (sigAt(o, 'hail', s.lon, s.lat) ? 30 : 0);
   const pw = probAt(o, 'wind', s.lon, s.lat) + (sigAt(o, 'wind', s.lon, s.lat) ? 30 : 0);
@@ -107,7 +107,9 @@ function envAt(sim, s) {
 }
 function updateEnv(sim, s) {
   if (s.envAt != null && sim.t - s.envAt < 60) return;
-  const e = envAt(sim, s), k = s.envAt == null ? 1 : 0.15; s.envAt = sim.t;
+  const e = envAt(sim, s);
+  // storms weaken fast once they leave a risk area, strengthen gradually when they enter one
+  const k = s.envAt == null ? 1 : e.i < (s.envI ?? e.i) - 0.02 ? 0.45 : 0.15; s.envAt = sim.t;
   s.envI = (s.envI ?? e.i) + (e.i - (s.envI ?? e.i)) * k; s.envRot = (s.envRot ?? e.rot) + (e.rot - (s.envRot ?? e.rot)) * k;
   s.envHail = (s.envHail ?? e.hail) + (e.hail - (s.envHail ?? e.hail)) * k; s.envGust = (s.envGust ?? e.gust) + (e.gust - (s.envGust ?? e.gust)) * k;
 }

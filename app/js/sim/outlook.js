@@ -1,7 +1,8 @@
 // SPC-style severe weather outlook: generation from a scenario, point queries, text.
 import { mulberry32, offsetMiles, DEG, chaikin, pointInPoly, polyBBox, fbm } from '../util/core.js';
 import { GEO } from '../geo/geodata.js';
-import { RISK_NAMES } from './scenario.js';
+import { RISK_NAMES, stormTiming, fmtHour } from './scenario.js';
+import { outlookFromSystems } from './outlookgen.js';
 
 export const PROB_LEVELS = {
   tornado: [2, 5, 10, 15, 30, 45, 60],
@@ -34,46 +35,38 @@ export function blob(rng, lon, lat, along, across, axisDeg, wob = 0.14, n = 40) 
   return chaikin(ring, 1).map(p => [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]);
 }
 
+// how much of each hazard a setup brings (tornado, wind, hail)
+export const SETUP_MIX = {
+  'Discrete supercells': [1.0, 0.78, 1.0], 'Dryline': [0.9, 0.8, 1.05], 'Warm front / triple point': [1.1, 0.75, 0.9],
+  'QLCS / derecho': [0.62, 1.15, 0.62], 'Cold-season QLCS + embedded supercells': [0.9, 1.0, 0.55],
+};
+const SIZE_BY_RISK = { 1: 520, 2: 470, 3: 430, 4: 410, 5: 400 };
+
+// Sandbox: one weather system centred on the scenario region, sized to reach the chosen risk level.
 export function generateOutlook(sc) {
   const rng = mulberry32(sc.seed ^ 0x5eed);
   const { lon, lat } = sc.region; const risk = sc.risk;
-  const axis = (sc.motion.dir - 20 + rng.range(-12, 12) + 360) % 360; // risk areas elongate roughly along storm motion
   const qlcs = /QLCS/.test(sc.setup);
-  const categorical = [];
-  let cLon = lon, cLat = lat;
-  for (let lv = 1; lv <= risk; lv++) {
-    const [a, b] = CAT_SIZE[lv];
-    const sh = (risk - lv) * 0.02;
-    categorical.push({ level: lv, ring: blob(rng, cLon, cLat, a * (qlcs ? 1.15 : 1), b, axis) });
-    [cLon, cLat] = offsetMiles(cLon, cLat, rng.range(-25, 25), rng.range(-20, 20) + sh);
+  const [tor, wind, hail] = SETUP_MIX[sc.setup] || SETUP_MIX['Discrete supercells'];
+  const len = SIZE_BY_RISK[risk] * rng.range(0.92, 1.1);
+  const sys = {
+    lon, lat, axis: (sc.motion.dir - 20 + rng.range(-12, 12) + 360) % 360, len, wid: len * rng.range(0.38, 0.46),
+    tor, wind, hail, peak: 0, seed: sc.seed % 9973, tstm: 1,
+    sigTor: risk >= 5 ? 2 : risk >= 4 ? (rng() < 0.6 ? 2 : 1) : risk >= 3 && !qlcs && rng() < 0.6 ? 1 : 0,
+    sigWind: qlcs && risk >= 3 ? 1 : 0, sigHail: !qlcs && risk >= 3 ? 1 : 0,
+  };
+  sys.peak = (risk + 0.78) / Math.max(tor, wind, hail);
+  // a few patches of general thunder elsewhere
+  const extra = [];
+  for (let i = rng.int(1, 3); i > 0; i--) {
+    const [ex, ey] = offsetMiles(lon, lat, rng.range(-700, 700), rng.range(-450, 380));
+    extra.push({ lon: ex, lat: ey, axis: rng.range(0, 180), len: rng.range(110, 240), wid: rng.range(70, 140), peak: 0, tor: 0, wind: 0, hail: 0, tstm: rng.range(0.75, 1.05), seed: rng.int(1, 9000) });
   }
-  // general thunderstorms (TSTM): a broad area around the risk, plus a few separate patches elsewhere
-  const tstm = [{ ring: blob(rng, lon + rng.range(-0.5, 0.5), lat + rng.range(-0.4, 0.4), CAT_SIZE[1][0] * 1.35, CAT_SIZE[1][1] * 1.7, axis, 0.2) }];
-  const extra = rng.int(1, 3);
-  for (let i = 0; i < extra; i++) {
-    const [ex, ey] = offsetMiles(lon, lat, rng.range(-650, 650), rng.range(-420, 380));
-    tstm.push({ ring: blob(rng, ex, ey, rng.range(110, 260), rng.range(70, 150), rng.range(0, 180), 0.25) });
-  }
-  // probability contours are nested with sizes keyed to categories
-  const torLv = { 1: [2], 2: [2, 5], 3: [2, 5, 10], 4: [2, 5, 10, 15], 5: [2, 5, 10, 15, 30] }[risk];
-  if (risk === 5 && rng() < 0.35) torLv.push(45);
-  const windLv = qlcs ? { 1: [5], 2: [5, 15], 3: [5, 15, 30], 4: [5, 15, 30, 45], 5: [5, 15, 30, 45, 60] }[risk] : { 1: [5], 2: [5, 15], 3: [5, 15], 4: [5, 15, 30], 5: [5, 15, 30] }[risk];
-  const hailLv = qlcs ? { 1: [5], 2: [5], 3: [5, 15], 4: [5, 15], 5: [5, 15, 30] }[risk] : { 1: [5], 2: [5, 15], 3: [5, 15, 30], 4: [5, 15, 30], 5: [5, 15, 30, 45] }[risk];
-  const mk = (levels, scale) => levels.map((p, i) => {
-    const lv = Math.min(5, i + 1); const [a, b] = CAT_SIZE[lv];
-    return { p, ring: blob(rng, lon + rng.range(-0.3, 0.3), lat + rng.range(-0.25, 0.25), a * scale * rng.range(0.92, 1.06), b * scale * rng.range(0.9, 1.08), axis + rng.range(-8, 8)) };
-  });
-  const tornado = mk(torLv, qlcs ? 0.85 : 0.95), wind = mk(windLv, qlcs ? 1.05 : 0.95), hail = mk(hailLv, 0.9);
-  const sigLevel = risk >= 5 ? 2 : risk >= 4 ? (rng() < 0.6 ? 2 : 1) : risk >= 3 && rng() < 0.6 ? 1 : 0;
-  const sig = { tornado: [], wind: [], hail: [] };
-  if (sigLevel) sig.tornado.push({ level: sigLevel, ring: blob(rng, lon, lat, CAT_SIZE[Math.min(5, risk)][0] * 1.15, CAT_SIZE[Math.min(5, risk)][1] * 1.2, axis) });
-  if (qlcs && risk >= 3) sig.wind.push({ level: 1, ring: blob(rng, lon, lat, CAT_SIZE[3][0], CAT_SIZE[3][1], axis) });
-  if (!qlcs && risk >= 3) sig.hail.push({ level: 1, ring: blob(rng, lon, lat, CAT_SIZE[3][0], CAT_SIZE[3][1], axis) });
-
+  const g = outlookFromSystems([sys, ...extra], sc.seed);
   const o = {
-    date: sc.date, valid: '1200Z–1200Z', risk, setup: sc.setup, sigLevel,
+    date: sc.date, valid: '1200Z–1200Z', risk: g.risk || risk, setup: sc.setup, sigLevel: g.sigLevel,
     timing: '', discussion: '',
-    categorical, tstm, tornado, wind, hail, sig,
+    categorical: g.categorical, tstm: g.tstm, tornado: g.tornado, wind: g.wind, hail: g.hail, sig: g.sig,
     forecaster: sc.forecaster || { name: `Agent ${rng.int(1, 12)}`, experience: rng.pick(['Veteran', 'Senior', 'Pattern Climatologist', 'Lead']), office: '' },
   };
   o.timing = timingText(sc);
@@ -86,7 +79,7 @@ function hhmm(start, addMin) {
   let hh = Math.floor(t / 60); const mm = t % 60; const ap = hh >= 12 ? 'PM' : 'AM'; hh = hh % 12 || 12;
   return `${hh}:${String(mm).padStart(2, '0')} ${ap}`;
 }
-function timingText(sc) { return `${hhmm(sc.start, 30)} – ${hhmm(sc.start, sc.durationH * 60 - 60)}`; }
+export function timingText(sc) { const T = stormTiming(sc); return `${fmtHour(T.initH)} – ${T.night ? 'overnight' : fmtHour(Math.min(T.endH - 0.5, T.initH + T.win))}`; }
 
 export function biggestCitiesIn(ring, n = 3) {
   return GEO.cities.filter(c => !c.ca && pointInPoly(c.lon, c.lat, ring)).sort((a, b) => a.tier - b.tier).slice(0, n).map(c => `${c.name}, ${c.st}`);
@@ -107,7 +100,7 @@ export function discussionText(o, sc) {
   const threat = o.risk >= 5 ? 'Main threat: several strong to violent, long-track tornadoes.' : o.risk >= 4 ? 'Main threat: strong tornadoes, very large hail and damaging winds.' : o.risk >= 3 ? 'Main threat: a few tornadoes, some strong, plus large hail and damaging gusts.' : o.risk >= 2 ? 'Main threat: isolated tornadoes, hail and damaging winds.' : 'Main threat: an isolated severe storm or two.';
   return [
     `${name} risk${states.length ? ' over ' + states.join(', ') : ''}. ${setupLine}`,
-    `First storms near ${hhmm(sc.start, 30)}, peaking ${hhmm(sc.start, 120)} to ${hhmm(sc.start, sc.durationH * 60 - 90)} ${''}local time.`,
+    (T => `First storms near ${fmtHour(T.initH)}, peaking ${fmtHour(T.initH + 1)} to ${fmtHour(Math.min(T.endH - 0.7, T.initH + T.win * 0.7))} local time.${T.night ? ' Another round of storms is possible after dark, including a nighttime tornado threat.' : ''}${T.morning ? ' A few elevated storms with hail are possible in the morning.' : ''}`)(stormTiming(sc)),
     threat,
     cities.length ? `Biggest cities in the ${name} area: ${cities.join(', ').replace(/, ([^,]+, [A-Z]{2})$/, ' and $1')}.` : '',
   ].filter(Boolean).join('\n\n');

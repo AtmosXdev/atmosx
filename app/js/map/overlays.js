@@ -1,5 +1,5 @@
 // Vector overlays drawn on top of the radar each frame.
-import { DEG, offsetMiles, miPerDegLon, cellHash } from '../util/core.js';
+import { DEG, offsetMiles, miPerDegLon, cellHash, clamp } from '../util/core.js';
 import { mercX, mercY } from './MapView.js';
 import { WTYPES, wkey } from '../sim/warnings.js';
 import { EF_COLORS, efFromWind, EF_LABEL, dmgEF } from '../sim/tornadoes.js';
@@ -28,6 +28,8 @@ export function drawWarnings(view, ctx, list, opts = {}) {
 }
 
 // Watches: whole counties, lightly filled, with the outer edge drawn. Mesoscale discussions: dashed outline.
+const cwCache = new WeakMap();
+function ringCW(r) { let v = cwCache.get(r); if (!v) { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += (q[0] - p[0]) * (q[1] + p[1]); } v = a > 0 ? r : r.slice().reverse(); cwCache.set(r, v); } return v; }
 export function drawWatches(view, ctx, watches, opts = {}) {
   ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   const order = { FFA: 0, SVA: 1, TOA: 2 };
@@ -38,10 +40,10 @@ export function drawWatches(view, ctx, watches, opts = {}) {
     for (const i of w.counties) {
       const c = GEO.countyList[i]; if (!c?.rings) continue;
       if (bb && (c.bb[2] < bb[0] || c.bb[0] > bb[2] || c.bb[3] < bb[1] || c.bb[1] > bb[3])) continue;
-      for (const r of c.rings) r.forEach(([lon, lat], k) => { const [x, y] = view.project(lon, lat); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-      ctx.closePath();
+      // every ring drawn the same way round, so overlapping counties (enclaves) merge instead of punching holes
+      for (const r of c.rings) { const pts = ringCW(r); pts.forEach(([lon, lat], k) => { const [x, y] = view.project(lon, lat); k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); }
     }
-    ctx.fillStyle = col + (w.kind === 'FFA' ? '1c' : '22'); ctx.fill();
+    ctx.fillStyle = col + (w.kind === 'FFA' ? '30' : '3a'); ctx.fill();   // solid enough to read as one filled area
     ctx.beginPath();
     for (const [x1, y1, x2, y2] of w.edges) { const [a, b] = view.project(x1, y1), [c, d] = view.project(x2, y2); ctx.moveTo(a, b); ctx.lineTo(c, d); }
     const lw = w.pds ? 3 : 2.2;
@@ -82,6 +84,60 @@ function pill(ctx, x, y, text, bg, fg) {
 
 const EF_MIN = [65, 86, 111, 136, 166, 201];
 
+// A damage swath: nested EF bands along the path, widest where the tornado was widest, with a
+// rounded front. Bands are drawn on a separate layer so overlapping pieces don't double up.
+let swathCv = null;
+function bandFrac(e, wind) { if (wind < EF_MIN[e]) return 0; if (e === 0) return 1; const x = (EF_MIN[e] - 65) / Math.max(1, wind - 65); return 1 - 0.93 * Math.pow(Math.min(1, x), 9); }
+// moving average over +-r neighbours (keeps the ends in place)
+function smoothArr(a, r) { const n = a.length, o = new Array(n); for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let k = Math.max(0, i - r); k <= Math.min(n - 1, i + r); k++) { s += a[k]; c++; } o[i] = s / c; } return o; }
+// how much of the path's width a band covers; ramps in over a few mph so bands taper instead of popping on/off
+function bandFracSoft(e, wind) { if (e === 0) return wind >= 60 ? 1 : 0; const ramp = clamp((wind - EF_MIN[e] + 4) / 10, 0, 1); if (!ramp) return 0; return ramp * bandFrac(e, Math.max(wind, EF_MIN[e])); }
+function drawSwath(view, ctx, t, pts) {
+  if (!swathCv) swathCv = document.createElement('canvas');
+  if (swathCv.width !== ctx.canvas.width || swathCv.height !== ctx.canvas.height) { swathCv.width = ctx.canvas.width; swathCv.height = ctx.canvas.height; }
+  const g = swathCv.getContext('2d'); const tr = ctx.getTransform(); g.setTransform(tr); g.clearRect(0, 0, view.w, view.h);
+  const maxE = Math.max(0, efFromWind(t.maxWind * t.dmgFactor));
+  // drop points closer than 1.5 px, then smooth the centreline, the wind and the width along the path
+  const P = [], src = [];
+  pts.forEach((p, i) => { if (!P.length || i === pts.length - 1 || Math.hypot(p[0] - P.at(-1)[0], p[1] - P.at(-1)[1]) > 1.5) { P.push(p); src.push(t.track[i]); } });
+  if (P.length < 2) return;
+  const n = P.length, r = Math.min(6, Math.floor(n / 6));
+  const xs = smoothArr(P.map(p => p[0]), Math.min(2, r)), ys = smoothArr(P.map(p => p[1]), Math.min(2, r));
+  const wind = smoothArr(src.map(q => q[3] * t.dmgFactor), r + 2);
+  const halfPx = smoothArr(src.map(q => view.pxPerMile(q[1]) * (q[4] || t.maxWidth) / 1760 / 2), r + 2);
+  // unit normal at each point
+  const nx = [], ny = [];
+  for (let i = 0; i < n; i++) { const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1); let dx = xs[b] - xs[a], dy = ys[b] - ys[a]; const l = Math.hypot(dx, dy) || 1; nx.push(-dy / l); ny.push(dx / l); }
+  // band half-widths: each band a little inside the one before so every level stays visible
+  const bands = [];
+  let prev = halfPx.slice();
+  for (let e = 0; e <= maxE; e++) {
+    const h = halfPx.map((hp, i) => { const f = bandFracSoft(e, wind[i]); if (!f) return 0; const v = Math.min(hp * f, prev[i] - (e ? 3 : 0)); return v > 0.7 ? v : 0; });
+    const hs = smoothArr(h, 2); bands.push(hs); prev = hs.map(v => Math.max(0, v));
+  }
+  const outline = (h, grow) => {
+    // one closed shape per stretch where the band exists, with rounded ends
+    let i = 0;
+    while (i < n) {
+      while (i < n && h[i] <= 0) i++; if (i >= n) break;
+      let j = i; while (j + 1 < n && h[j + 1] > 0) j++;
+      g.beginPath();
+      for (let k = i; k <= j; k++) { const w = h[k] + grow; g.lineTo(xs[k] + nx[k] * w, ys[k] + ny[k] * w); }
+      const we = h[j] + grow; g.arc(xs[j], ys[j], we, Math.atan2(ny[j], nx[j]), Math.atan2(-ny[j], -nx[j]), true);
+      for (let k = j; k >= i; k--) { const w = h[k] + grow; g.lineTo(xs[k] - nx[k] * w, ys[k] - ny[k] * w); }
+      const ws = h[i] + grow; g.arc(xs[i], ys[i], ws, Math.atan2(-ny[i], -nx[i]), Math.atan2(ny[i], nx[i]), true);
+      g.closePath(); g.fill();
+      i = j + 1;
+    }
+  };
+  for (let e = 0; e <= maxE; e++) {
+    g.fillStyle = 'rgba(15,15,20,0.9)'; outline(bands[e], 1.1);
+    g.fillStyle = EF_COLORS[e]; outline(bands[e], 0);
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 0.82; ctx.drawImage(swathCv, 0, 0); ctx.restore();
+  // the path itself
+  ctx.save(); ctx.strokeStyle = 'rgba(70,70,90,0.95)'; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath(); for (let i = 0; i < n; i++) i ? ctx.lineTo(xs[i], ys[i]) : ctx.moveTo(xs[i], ys[i]); ctx.stroke(); ctx.restore();
+}
 export function drawTornadoTracks(view, ctx, tornadoes, opts = {}) {
   const ppm = view.pxPerMile(view.center()[1]);
   ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -94,22 +150,7 @@ export function drawTornadoTracks(view, ctx, tornadoes, opts = {}) {
     const m = view.pxPerMile(t.track[0][1]) * t.maxWidth / 1760 + 20;
     if (bx1 < -m || by1 < -m || bx0 > view.w + m || by0 > view.h + m) continue;
     const swath = opts.swath && ppm * (t.maxWidth / 1760) > 3;
-    if (swath) {
-      // outline then nested EF bands, widths scale with segment width
-      const maxE = Math.max(0, efFromWind(t.maxWind * t.dmgFactor));
-      for (let e = -1; e <= maxE; e++) {
-        for (let i = 1; i < t.track.length; i++) {
-          const wind = t.track[i][3] * t.dmgFactor; if (e >= 0 && wind < EF_MIN[e]) continue;
-          const frac = e < 0 ? 1.12 : 1 - e * 0.16;
-          const wpx = Math.max(2, ppm * (t.track[i][4] || t.maxWidth) / 1760 * frac * 1.4);
-          ctx.strokeStyle = e < 0 ? 'rgba(10,10,10,0.75)' : EF_COLORS[e]; ctx.globalAlpha = e < 0 ? 1 : 0.85; ctx.lineWidth = wpx;
-          ctx.beginPath(); ctx.moveTo(...pts[i - 1]); ctx.lineTo(...pts[i]); ctx.stroke();
-        }
-      }
-      ctx.globalAlpha = 1; ctx.strokeStyle = 'rgba(90,90,120,0.9)'; ctx.lineWidth = 2;
-      ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.stroke();
-      continue;
-    }
+    if (swath) { drawSwath(view, ctx, t, pts); continue; }
     const color = opts.byEF ? EF_COLORS[Math.max(0, dmgEF(t))] : t.active ? '#ffffff' : 'rgba(235,235,235,0.75)';
     ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p));
     if (!opts.byEF) { ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineWidth = t.active ? 5 : 4; ctx.stroke(); }
@@ -129,6 +170,14 @@ export function drawTornadoMarkers(view, ctx, sim, focusId) {
     if (!t.active) continue;
     const [x, y] = view.project(t.lon, t.lat);
     const ef = efFromWind(t.wind);
+    if (view.zoom > 10.3) {
+      const ppm = view.pxPerMile(t.lat), r = Math.max(14, ppm * t.width / 1760 * 0.55);
+      // pressure-wave rings around violent tornadoes
+      if (ef >= 4) { const now = performance.now() / 1000; for (let k = 0; k < 3; k++) { const ph = (now * 0.35 + k / 3) % 1; ctx.strokeStyle = `rgba(215,190,255,${0.45 * (1 - ph)})`; ctx.lineWidth = Math.max(4, ppm * 0.08); ctx.beginPath(); ctx.arc(x, y, r * 1.2 + ph * ppm * 2.4, 0, 7); ctx.stroke(); } }
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, r * 1.6); gr.addColorStop(0, 'rgba(140,255,240,0.95)'); gr.addColorStop(0.25, 'rgba(110,240,230,0.75)'); gr.addColorStop(0.6, 'rgba(90,200,230,0.25)'); gr.addColorStop(1, 'rgba(90,200,230,0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, r * 1.6, 0, 7); ctx.fill();
+      continue;
+    }
     if (view.zoom > 9.5 && t.id === focusId) {
       const ppm = view.pxPerMile(t.lat);
       for (const r of [1.2, 2.2]) { ctx.strokeStyle = 'rgba(255,200,200,0.35)'; ctx.lineWidth = Math.max(3, ppm * 0.12); ctx.beginPath(); ctx.arc(x, y, r * ppm, 0, 7); ctx.stroke(); }

@@ -51,7 +51,8 @@ function renderStatic() {
   } else if (tab === 'storms') {
     s.innerHTML = `<div class="sec detail"><h2 style="font-size:14px">Add a storm</h2><div class="btnrow">
       <button class="btn" data-act="spawn" data-type="supercell">Spawn supercell</button><button class="btn" data-act="spawn" data-type="multicell">Spawn multicell</button><button class="btn" data-act="spawn" data-type="line">Spawn line segment</button></div>
-      <p class="note">Then click the map where it should form. It moves with the scenario's storm motion and is saved with the scenario.</p>
+      <div class="btnrow" style="margin-top:6px"><button class="btn" data-act="spawn" data-type="pulse" data-sev="0">Spawn small storm</button><button class="btn" data-act="spawn" data-type="multicell" data-sev="0">Spawn non-severe cluster</button></div>
+      <p class="note">Small storms and non-severe clusters bring rain and lightning but never reach severe strength. Then click the map where it should form. It moves with the scenario's storm motion and is saved with the scenario.</p>
       <label class="field" style="margin-top:6px"><span><input type="checkbox" id="auto-warn" ${app.sim.scenario.autoWarn ? 'checked' : ''}> Automatic warnings from simulated storms</span></label></div>`;
     $('auto-warn').onchange = e => { app.sim.scenario.autoWarn = e.target.checked; };
   } else s.innerHTML = '';
@@ -266,7 +267,7 @@ function onAction(e) {
   else if (a === 'warn-storm') { const s = sim.stormById.get(el.dataset.id); sim.addEvent({ kind: 'warning', type: 'TOR', tag: 'radar', stormId: s.id, durMin: 30, poly: null }); render(true); }
   else if (a === 'cancel') { sim.addEvent({ kind: 'cancel', warning: el.dataset.id }); render(true); }
   else if (a === 'survey') openSurvey(sim.tornadoById.get(el.dataset.id));
-  else if (a === 'spawn') startTool({ kind: 'spawn', type: el.dataset.type });
+  else if (a === 'spawn') startTool({ kind: 'spawn', type: el.dataset.type, sev: el.dataset.sev !== '0' });
   else if (a === 'ref') { try { selectRef(JSON.parse(el.dataset.ref)); } catch { } }
   else if (a === 'wopen') { const id = el.dataset.id; openItem = openItem === id ? null : id; if (openItem) centerWatch(id); render(true); }
   else if (a === 'draw-warning') {

@@ -21,7 +21,7 @@ const STATE_NAMES = { AL: 'Alabama', AZ: 'Arizona', AR: 'Arkansas', CA: 'Califor
 const PART = ['northern', 'northeast', 'eastern', 'southeast', 'southern', 'southwest', 'western', 'northwest'];
 
 export function initWatches(sim) {
-  sim.watches = []; sim.mds = []; sim.pendingWatches = [];
+  sim.watches = []; sim.mds = []; sim.pendingWatches = []; sim.quietAreas = [];
   sim.wrng = mulberry32((sim.scenario.seed ^ 0xa7c35) >>> 0);
   const doy = Math.floor((Date.parse(sim.scenario.date) - Date.parse(sim.scenario.date.slice(0, 4) + '-01-01')) / 864e5) || 90;
   sim.watchNum = 20 + Math.round(doy * 1.45 + sim.wrng() * 20);       // numbering grows through the year, like SPC's
@@ -43,20 +43,34 @@ export function updateWatches(sim) {
 
   // pending watches: issue when due, or right away once a storm in the area is warned
   for (const p of sim.pendingWatches.slice()) {
-    const warned = p.storms.some(id => { const s = sim.stormById.get(id); return s && (s.warnedSvr || s.warnedTor) && sim.activeWarnings().some(w => w.stormId === id && (w.type === 'SVR' || w.type === 'TOR')); });
-    if (sim.t >= p.at || warned) { sim.pendingWatches.splice(sim.pendingWatches.indexOf(p), 1); issueWatch(sim, p); }
+    const warned = p.storms.some(id => { const s = sim.stormById.get(id); return s && (s.warnedSvr || s.warnedTor) && sim.allActiveWarnings().some(w => w.stormId === id && (w.type === 'SVR' || w.type === 'TOR')); });
+    if (sim.t >= p.at || warned) {
+      sim.pendingWatches.splice(sim.pendingWatches.indexOf(p), 1);
+      if (!issueWatch(sim, p)) sim.quietAreas.push({ ring: p.box, until: sim.t + 2 * 3600 });
+    }
   }
 
   // where severe storms are now, or will be within ~90 minutes, that no watch covers yet
   // (a watch is triggered by storms within ~90 min, but sized for everything expected over the next 3 h nearby)
+  sim.quietAreas = (sim.quietAreas || []).filter(q => q.until > sim.t);
   const all = severeTargets(sim, 3 * 3600).filter(pt => !covered(sim, pt.lon, pt.lat) && !isWater(pt.lon, pt.lat));
   const pts = all.filter(p => p.t <= sim.t + 5400);
   if (pts.length) {
     pts.sort((a, b) => a.t - b.t);
     const seed = pts[0];
     const cl = all.filter(p => distMi(p.lon, p.lat, seed.lon, seed.lat) < 230);
-    const box = watchBox(sim, cl);
     const o = sim.outlook;
+    // watches need an organized threat: several severe storms, more of them in lower risk areas
+    const maxCat = Math.max(...cl.map(p => catAt(o, p.lon, p.lat)));
+    const need = maxCat >= 4 ? 2 : maxCat === 3 ? 3 : maxCat === 2 ? 4 : 6;
+    if (cl.length < need) return;
+    const box = watchBox(sim, cl);
+    // lower risks: often just a "watch unlikely" discussion, and the area is left alone for a while
+    if (maxCat <= 2 && sim.wrng() < 0.55 || maxCat === 3 && sim.wrng() < 0.2) {
+      sim.quietAreas.push({ ring: box, until: sim.t + 3 * 3600 });
+      issueMd(sim, { kind: 'watch-unlikely', pts: cl, prob: 20 + Math.round(sim.wrng() * 15) });
+      return;
+    }
     const torP = Math.max(...cl.map(p => probAt(o, 'tornado', p.lon, p.lat)));
     const tornadic = torP >= 5 || cl.some(p => p.rot);
     const kind = tornadic ? 'TOA' : 'SVA';
@@ -71,8 +85,8 @@ export function updateWatches(sim) {
   // marginal areas: strong but mostly sub-severe storms → occasional "watch unlikely" discussion
   if (sim.t - sim.lastMarginalMd > 2.5 * 3600) {
     const weak = sim.storms.filter(s => s.alive && s.intensity > 0.6 && s.type !== 'stratiform' && !covered(sim, s.lon, s.lat) && catAt(sim.outlook, s.lon, s.lat) >= 1);
-    if (weak.length >= 3 && sim.wrng() < 0.5) {
-      const c = weak.filter(s => distMi(s.lon, s.lat, weak[0].lon, weak[0].lat) < 150);
+    if (weak.length >= 4 && sim.wrng() < 0.35) {
+      const c = weak.filter(s => distMi(s.lon, s.lat, weak[0].lon, weak[0].lat) < 150 && !mdNear(sim, s.lon, s.lat));
       if (c.length >= 2) { sim.lastMarginalMd = sim.t; issueMd(sim, { kind: 'watch-unlikely', pts: c.map(s => ({ lon: s.lon, lat: s.lat })), prob: 20 }); }
     }
   }
@@ -80,15 +94,21 @@ export function updateWatches(sim) {
   // ongoing tornado activity in a watch → "continues" discussion every ~2 h
   for (const w of activeWatches(sim)) {
     if (w.kind !== 'TOA' || sim.t - (w.lastMd ?? w.issued) < 2 * 3600) continue;
-    const tw = sim.activeWarnings().filter(x => x.type === 'TOR' && pointInPoly(...centroid(x.poly), w.box));
+    const tw = sim.allActiveWarnings().filter(x => x.type === 'TOR' && pointInPoly(...centroid(x.poly), w.box));
     if (tw.length >= 2) { w.lastMd = sim.t; issueMd(sim, { kind: 'continues', pts: tw.map(x => { const [lon, lat] = centroid(x.poly); return { lon, lat }; }), watch: w }); }
   }
 }
 
 const centroid = poly => poly.reduce((m, p) => [m[0] + p[0] / poly.length, m[1] + p[1] / poly.length], [0, 0]);
+// an area already handled: inside a watch (or a pending one), near an active discussion, or recently judged "watch unlikely"
 function covered(sim, lon, lat) {
   return activeWatches(sim).some(w => w.kind !== 'FFA' && w.expires - sim.t > 1800 && pointInPoly(lon, lat, w.box))
-    || sim.pendingWatches.some(p => pointInPoly(lon, lat, p.box));
+    || sim.pendingWatches.some(p => pointInPoly(lon, lat, p.box))
+    || (sim.quietAreas || []).some(q => pointInPoly(lon, lat, q.ring))
+    || mdNear(sim, lon, lat);
+}
+function mdNear(sim, lon, lat) {
+  return activeMds(sim).some(m => m.kind !== 'continues' && (pointInPoly(lon, lat, m.ring) || distMi(lon, lat, m.cx, m.cy) < 140));
 }
 
 // storms that are (or will soon be) able to go severe: active ones and those planned in the next 90 min
@@ -125,15 +145,66 @@ function watchBox(sim, pts) {
   return [[u0, v0 - sk], [u1, v0 + sk], [u1, v1 + sk], [u0, v1 - sk]].map(([u, v]) => offsetMiles(cx, cy, u * sn + v * cs, u * cs - v * sn));
 }
 
+// Counties a watch would otherwise skip but that it completely surrounds are added, so a watch never has
+// holes in it. Two counties are neighbours when they share border points.
+let vIndex = null;
+function vertexIndex() {
+  if (vIndex) return vIndex;
+  vIndex = new Map();
+  for (const c of GEO.countyList) if (c.rings) for (const r of c.rings) for (const [x, y] of r) { const k = x.toFixed(2) + ',' + y.toFixed(2); let a = vIndex.get(k); if (!a) vIndex.set(k, a = new Set()); a.add(c.idx); }
+  return vIndex;
+}
+function neighbours(c) {
+  const V = vertexIndex(), count = new Map();
+  for (const r of c.rings) for (const [x, y] of r) for (const j of V.get(x.toFixed(2) + ',' + y.toFixed(2)) || []) if (j !== c.idx) count.set(j, (count.get(j) || 0) + 1);
+  return [...count].filter(([, n]) => n >= 2).map(([j]) => j);
+}
+export function fillHoles(counties, allowed = () => true) {
+  const sel = new Set(counties.map(c => c.idx)), out = counties.slice();
+  for (let pass = 0; pass < 4; pass++) {
+    let added = 0; const cand = new Set();
+    for (const c of out) for (const j of neighbours(c)) if (!sel.has(j)) cand.add(j);
+    for (const j of cand) {
+      const c = GEO.countyList[j]; if (!c?.rings || !allowed(c)) continue;
+      const nb = neighbours(c); if (nb.length >= 2 && nb.every(k => sel.has(k))) { sel.add(j); out.push(c); added++; }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+// Tidy a watch's county set like a forecaster would: fill bays and notches (a county bordered mostly by the
+// watch joins it, if it's near the box) and drop one-county spurs that only touch the watch on one side.
+export function tidyCounties(counties, allowed = () => true, ring = null) {
+  let big = null;
+  if (ring) { const cx = ring.reduce((a, p) => a + p[0], 0) / ring.length, cy = ring.reduce((a, p) => a + p[1], 0) / ring.length; big = ring.map(([x, y]) => [cx + (x - cx) * 1.15, cy + (y - cy) * 1.15]); }
+  const sel = new Set(counties.map(c => c.idx));
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = 0; const cand = new Set();
+    for (const i of sel) for (const j of neighbours(GEO.countyList[i])) if (!sel.has(j)) cand.add(j);
+    for (const j of cand) {
+      const c = GEO.countyList[j]; if (!c?.rings || !allowed(c)) continue;
+      const nb = neighbours(c), inW = nb.filter(k => sel.has(k)).length;
+      const surrounded = nb.length >= 2 && inW === nb.length;
+      if (surrounded || (nb.length >= 3 && inW / nb.length >= 0.6 && (!big || pointInPoly(c.lon, c.lat, big)))) { sel.add(j); changed++; }
+    }
+    for (const i of [...sel]) {
+      const nb = neighbours(GEO.countyList[i]); const inW = nb.filter(k => sel.has(k)).length;
+      if (nb.length >= 3 && inW <= 1 && sel.size > 8) { sel.delete(i); changed++; }
+    }
+    if (!changed) break;
+  }
+  return [...sel].map(i => GEO.countyList[i]);
+}
 function countiesIn(ring, pred = () => true) {
   const bb = polyBBox(ring);
   return GEO.countyList.filter(c => c.rings && c.lon >= bb[0] && c.lon <= bb[2] && c.lat >= bb[1] && c.lat <= bb[3] && pointInPoly(c.lon, c.lat, ring) && pred(c));
 }
 
 // outer edges of a group of counties (edges shared by two counties in the group cancel out)
-function outline(counties) {
-  const seen = new Map();
-  for (const c of counties) for (const r of c.rings) for (let i = 0; i < r.length; i++) {
+export function outline(counties) {
+  const seen = new Map(), set = new Set(counties.map(c => c.idx));
+  const enclave = c => { const nb = neighbours(c); return nb.length <= 1 && (nb.length === 0 || set.has(nb[0])) && counties.some(o => o !== c && o.rings.some(r => pointInPoly(c.lon, c.lat, r))); };
+  for (const c of counties) if (!enclave(c)) for (const r of c.rings) for (let i = 0; i < r.length; i++) {
     const a = r[i], b = r[(i + 1) % r.length];
     const ka = a[0].toFixed(2) + ',' + a[1].toFixed(2), kb = b[0].toFixed(2) + ',' + b[1].toFixed(2);
     if (ka === kb) continue;
@@ -162,7 +233,8 @@ export function areaText(counties) {
 function issueWatch(sim, p) {
   // tornado and severe thunderstorm watches never overlap: counties already in one are left out of the new one
   const taken = new Set(activeWatches(sim).filter(w => w.kind !== 'FFA').flatMap(w => w.counties));
-  const counties = countiesIn(p.box, c => !isWater(c.lon, c.lat) && !taken.has(c.idx));
+  // whole counties in the box (coastal and lake counties included), then any county the watch surrounds
+  const counties = tidyCounties(countiesIn(p.box, c => !taken.has(c.idx)), c => !taken.has(c.idx), p.box);
   if (counties.length < 6) return;
   const dur = Math.round((5.5 + sim.wrng() * 2.5) * 2) / 2 * 3600;
   const w = {
@@ -195,7 +267,7 @@ function issueMd(sim, o) {
   const md = {
     id: `MD${String(++sim.mdNum).padStart(4, '0')}`, num: sim.mdNum, kind: o.kind, prob: o.prob ?? null,
     watchKind: o.watchKind || o.watch?.kind || null, pds: !!o.pds, watchNum: o.watch?.num ?? null,
-    issued: sim.t, expires: sim.t + (o.kind === 'continues' ? 5400 : 7200), status: 'active', ring,
+    issued: sim.t, expires: sim.t + (o.kind === 'continues' ? 5400 : 7200), status: 'active', ring, cx, cy,
     area: areaText(counties.length >= 2 ? counties : GEO.countyList.filter(c => c.rings).sort((a, b) => distMi(a.lon, a.lat, cx, cy) - distMi(b.lon, b.lat, cx, cy)).slice(0, 6)),
     summary: mdSummary(sim, o, cx, cy),
   };
@@ -220,14 +292,14 @@ function floodWatch(sim) {
   const sc = sim.scenario, o = sim.outlook; const slow = sc.motion.spd < 28, qlcs = /QLCS|Derecho/i.test(sc.setup);
   const shields = [...sim.plan.filter(p => p.type === 'stratiform'), ...sim.storms.filter(s => s.type === 'stratiform')];
   if (!slow && !qlcs && !shields.length) return;
-  if (sim.wrng() > (slow || shields.length ? 0.8 : 0.5)) return;
+  if (sim.wrng() > (slow && shields.length ? 0.45 : slow || shields.length ? 0.28 : 0.18)) return;   // flood watches are uncommon
   let counties = [];
   if (shields.length) {
     const pts = [];
     for (const p of shields) for (let h = 0; h <= sim.endT / 3600; h += 1) { const mi = (p.spd ?? sc.motion.spd) * h; pts.push(offsetMiles(p.lon, p.lat, mi * Math.sin(p.dir * DEG), mi * Math.cos(p.dir * DEG))); }
     counties = GEO.countyList.filter(c => c.rings && pts.some(([x, y]) => distMi(c.lon, c.lat, x, y) < 55));
   } else counties = GEO.countyList.filter(c => c.rings && catAt(o, c.lon, c.lat) >= 2);
-  counties = counties.filter(c => !isWater(c.lon, c.lat)).slice(0, 140);
+  counties = tidyCounties(counties.slice(0, 140));
   if (counties.length < 4) return;
   const w = {
     id: `FA${String(Math.floor(sim.wrng() * 900) + 100)}`, num: null, kind: 'FFA', pds: false,

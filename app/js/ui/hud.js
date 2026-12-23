@@ -8,6 +8,7 @@ import { updateSound } from './sound.js';
 import { efFromWind, dmgEF, EF_COLORS, EF_LABEL } from '../sim/tornadoes.js';
 import { describeLocation, nearTown } from '../geo/geodata.js';
 import { REF, VEL, CC, cssColor } from '../radar/colortables.js';
+import { structureCounts } from '../map/structures.js';
 import { LIGHTNING_BINS, lightningStats } from '../sim/lightning.js';
 
 const $ = id => document.getElementById(id);
@@ -40,9 +41,9 @@ export function drawLegend() {
 let lastAccent = '';
 export function updateHud(view) {
   const sim = app.sim; if (!sim) return;
-  const c = sim.counts(); const r = sim.risk(); const f = sim.focus(); const z = app.zone;
+  const c = sim.counts(); const r = app.hudRisk ? app.hudRisk() : sim.risk(); const f = sim.focus(); const z = app.zone;
   // risk panel
-  set('risk-name', (RISK_NAMES[r] || 'No').toUpperCase() + ' RISK'); $('hud-risk').style.setProperty('--risk', RISK_TEXT[r]);
+  set('risk-name', (app.hudRisk ? 'YOUR OUTLOOK: ' : '') + (RISK_NAMES[r] || 'No').toUpperCase() + ' RISK'); $('hud-risk').style.setProperty('--risk', RISK_TEXT[r]);
   const ra = `<span><b>${c.TOR}</b>TOR</span><span><b>${c.PDS}</b>PDS</span><span><b>${c.TORE}</b>TOR-E</span><span><b>${c.SVR}</b>SVR</span>`; if ($('risk-active').dataset.h !== ra) { $('risk-active').innerHTML = ra; $('risk-active').dataset.h = ra; }
   set('risk-obs', `Observed:  ${c.ground} on the ground`);
   const ls = lightningStats(sim);
@@ -72,8 +73,15 @@ export function updateHud(view) {
     else { set('alert-h', `Tornado near ${tor.town}`); $('alert-h').style.color = '#fff'; set('alert-s', `Winds about ${tor.wind} mph${ef >= 0 ? ` (EF${ef} strength)` : ''}  ·  EF${de} damage`); $('alert-s').style.color = '#ff5a4a'; al.style.borderLeftColor = ef >= 2 ? '#ff8c1a' : '#e6e619'; }
     dm.hidden = view.zoom < 9.2;
     if (!dm.hidden) {
+      const now = efFromWind(tor.wind * tor.dmgFactor), col = now >= 0 ? EF_COLORS[now] : '#cfd6e0';
+      const towns = Object.entries(tor.towns || {});
+      const sc = structureCounts(tor.id);
       const chips = Array.from({ length: de + 1 }, (_, i) => `<i style="background:${EF_COLORS[i]}">EF${i}</i>`).join('');
-      dm.innerHTML = `<span>Damage</span>${chips}<span style="width:100%;text-align:center;color:#ddd">Width ${tor.width} yd · ${Math.round(tor.width * 0.9144)} m | ${tor.pathMi.toFixed(1)} mi so far | ${tor.buildings} buildings hit | moving ${compass(tor.dir)} ${Math.round(tor.spd)} mph</span>`;
+      dm.innerHTML = `<div class="dn"><b style="color:${col}">${now >= 0 ? 'EF' + now + ' damage now' : 'Weak tornado'}</b><em>${tor.wind} mph</em></div>
+        <div class="dr">${tor.inTown ? 'In ' + esc(tor.inTown) : 'Open country'} · ${tor.width.toLocaleString()} yd wide · ${tor.pathMi.toFixed(1)} mi so far · moving ${compass(tor.dir)} ${Math.round(tor.spd)} mph</div>
+        <div class="dr">Towns hit: ${towns.length ? towns.map(([n, e]) => `<b style="color:${EF_COLORS[e]}">${esc(n.split(',')[0])} EF${e}</b>`).join(' ') : '<span class="dim">none yet</span>'}</div>
+        <div class="dr dim">${sc.hit ? `${sc.hit.toLocaleString()} mapped buildings hit · ${sc.destroyed.toLocaleString()} destroyed · ${sc.roads} roads crossed` : `${tor.buildings.toLocaleString()} buildings hit · ${tor.destroyed.toLocaleString()} destroyed`}</div>
+        <div class="chips"><span>Damage</span>${chips}</div>`;
     }
   } else if (f && f.warning.type === 'TOR') {
     al.hidden = false; dm.hidden = true; al.style.borderLeftColor = '#ff2a2a';
@@ -84,6 +92,7 @@ export function updateHud(view) {
   const ts = $('t-speed'); const tsv = app.playing ? `Simulation speed: ${app.speed}× real time` : sim.done ? 'Storm day over · press Restart' : '❚❚ Paused · click here to play';
   if (ts.textContent !== tsv) { ts.textContent = tsv; ts.className = app.playing ? '' : 'paused'; }
   set('t-clock', `${fmtClock(sim.utc(), z)}  ·  ${fmtDate(sim.utc(), z)}`);
+  if (app.scanUtc) set('scan-time', `Scan ${fmtClock(app.scanUtc, z)}`);
   const left = sim.endT - sim.t;
   set('e-line', `${sim.done ? 'Day over' : 'Day ends in ' + fmtDur(left)}  ·  Warning expires in`);
   const ec = $('e-count'); set('e-count', f ? fmtCountdown(f.warning.expires - sim.t) : '--:--');

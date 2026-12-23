@@ -12,7 +12,7 @@ export function openSurvey(t) {
   const el = $('survey'); el.hidden = false;
   const money = s.cost >= 1e6 ? `$${(s.cost / 1e6).toFixed(1)} million` : `$${Math.round(s.cost / 1000)}k`;
   el.innerHTML = `<div class="sv" role="dialog" aria-label="Damage survey">
-    <div style="display:flex;justify-content:space-between;align-items:start"><div><small>AtmosX • Simulated Weather</small><h1>Damage survey</h1></div><button class="btn" id="sv-close">Close</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:start"><div><small>TempestX • Simulated Weather</small><h1>Damage survey</h1></div><button class="btn" id="sv-close">Close</button></div>
     <div class="hd"><span class="ef" style="background:${efBg(s.ef)}">${EF_LABEL(s.ef)}</span><div><h2>The ${esc(t.town.split(',')[0])} tornado</h2><small>${t.id} · ${fmtDate(sim.utc(t.start), z)} · survey findings (simulated)</small></div></div>
     <div class="grid"><div class="box"><canvas id="sv-canvas"></canvas></div>
     <div class="box"><div class="stats">

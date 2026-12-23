@@ -2,6 +2,22 @@
 import { pointInPoly, distMi, compass, clamp, offsetMiles, DEG, fmtClock } from '../util/core.js';
 import { nearestOffice, countiesInPoly, formatCounties, citiesInPoly, describeLocation, nearTown, isWater, waterName, countyAt, countyRing } from '../geo/geodata.js';
 import { efFromWind } from './tornadoes.js';
+import { catAt, probAt } from './outlook.js';
+
+// Where the storm is right now on the outlook (checked once a minute). Storms you spawn yourself ignore the outlook.
+function riskHere(sim, s) {
+  if (!sim.outlook || s.manual) return { c: 5, pt: 99 };
+  if (s._rkT !== sim.t) { s._rkT = sim.t; s._rk = { c: catAt(sim.outlook, s.lon, s.lat), pt: probAt(sim.outlook, 'tornado', s.lon, s.lat) }; }
+  return s._rk;
+}
+import { inOffice } from '../career/offices.js';
+
+// Career mode: offices run by people. Automatic warnings there are still worked out (so the random
+// sequence, and so the weather, stays the same for everyone) but kept hidden: the people issue their own.
+export function humanOfficeAt(sim, lon, lat) {
+  const c = sim.scenario.career; if (!c || lon == null) return false;
+  return (c.offices || []).some(id => inOffice(id, lon, lat));
+}
 
 export const WTYPES = {
   emergency: { name: 'Tornado Emergency', short: 'TOR-E', color: '#b14dff', rank: 7 },
@@ -64,14 +80,18 @@ export function issueWarning(sim, o) {
     office: { id: office.id, name: office.name }, agent: o.agent || (1 + (office.id.charCodeAt(0) + office.id.charCodeAt(2)) % 12),
     issued: sim.t, expires: sim.t + dur, poly, stormId: o.stormId || null, tornadoId: o.tornadoId || null,
     counties: o.type === 'SMW' ? `${waterName(lon ?? plon, lat ?? plat)}${counties.length ? ` near ${formatCounties(counties)}` : ''}` : formatCounties(counties), stateList: [...new Set(counties.map(c => c.st))],
-    towns: citiesInPoly(poly).slice(0, 8).map(c => c.name), manual: !!o.manual, status: 'active',
+    towns: citiesInPoly(poly).slice(0, 8).map(c => c.name), manual: !!o.manual, status: 'active', ownerOffice: o.ownerOffice || null, remote: o.remote || null,
     upgrades: [], note: o.desc || '', loc: lon != null ? describeLocation(lon, lat) : describeLocation(plon, plat),
     motion: s ? `${compass(s.dir)} at ${Math.round(s.spd)} mph` : '', ended: null,
   };
   Object.assign(w, hazardText(w.type, w.tag, s, tor));
-  sim.warnings.push(w); sim.warningById.set(w.id, w);
+  if (!o.manual && humanOfficeAt(sim, lon ?? plon, lat ?? plat)) { w.shadow = true; (sim.shadowWarnings ||= []).push(w); }
+  else sim.warnings.push(w);
+  sim.warningById.set(w.id, w);
+  if (o.manual && sim.scenario.career) return w;   // people's warnings don't take over the automatic tracking
   if (s) { if (w.type === 'TOR') s.warnedTor = w.id; if (w.type === 'SVR') s.warnedSvr = w.id; if (w.type === 'SMW') s.warnedSmw = w.id; }
   if (tor) tor.warningId = w.id;
+  if (w.shadow) return w;
   const name = w.type === 'TOR' ? WTYPES[w.tag].name : WTYPES[w.type].name;
   sim.log('NEW', `${name} issued ${fmtClock(sim.utc(), sim.scenario.zone)} until ${fmtClock(sim.utc(w.expires), sim.scenario.zone)} · ${tor?.rainWrapped && w.type === 'TOR' && w.tag !== 'radar' ? 'RAIN-WRAPPED · ' : ''}${w.counties}`, { warning: w.id, kind: wkey(w) });
   return w;
@@ -83,6 +103,7 @@ export function upgradeWarning(sim, w, tag, why) {
   const tor = w.tornadoId ? sim.tornadoById.get(w.tornadoId) : null;
   Object.assign(w, hazardText('TOR', tag, sim.stormById.get(w.stormId), tor));
   if (tag === 'emergency') w.emergencyFor = why;
+  if (w.shadow) return;
   sim.log(tag === 'emergency' ? 'EMERGENCY' : tag === 'pds' ? 'PDS' : 'UPGRADE',
     tag === 'emergency' ? `TORNADO EMERGENCY for ${why} · ${w.office.id} · ${w.counties}` : `${WTYPES[tag].name} (upgrade of ${w.id}) · ${w.counties}`, { warning: w.id, kind: tag });
 }
@@ -128,7 +149,7 @@ export function autoWarn(sim) {
         }
         if (town) upgradeWarning(sim, wt, 'emergency', `${town.name}, ${town.st}`);
       }
-    } else if (s.meso > 0.62 && s.intensity > 0.6 && !offshore) {
+    } else if (s.meso > 0.62 && s.intensity > 0.6 && !offshore && riskHere(sim, s).pt > 0) {   // no radar-indicated TOR outside the tornado risk
       if (needNewTor && (!wt || rng() < 0.9)) { if (wt) endWarning(sim, wt, 'replaced'); issueWarning(sim, { type: 'TOR', tag: 'radar', stormId: s.id }); }
     } else if (wt && s.meso < 0.35 && sim.t - wt.issued > 900) {
       endWarning(sim, wt, 'cancelled');
@@ -139,7 +160,8 @@ export function autoWarn(sim) {
     const severe = s.intensity > 0.82 || s.hail >= 1.25 || s.gust >= 60;
     if (offshore && ws && !stillCovers(ws, s.lon, s.lat, s.dir, s.spd, 0)) { endWarning(sim, ws, 'cancelled'); ws = null; }
     if (offshore && ws && sim.t - ws.issued > 600) { endWarning(sim, ws, 'cancelled'); ws = null; } // storm moved offshore
-    if (severe && !offshore && !anyTor && !(s.type === 'line' && s.gi % 3 !== 0) && (!ws || !stillCovers(ws, s.lon, s.lat, s.dir, s.spd, 300) || ws.expires - sim.t < 300)) {
+    if (severe && !offshore && !anyTor && riskHere(sim, s).c >= 1 &&   // no SVR outside the risk areas
+        !(s.type === 'line' && s.gi % 3 !== 0) && (!ws || !stillCovers(ws, s.lon, s.lat, s.dir, s.spd, 300) || ws.expires - sim.t < 300)) {
       if (ws) endWarning(sim, ws, 'replaced');
       issueWarning(sim, { type: 'SVR', stormId: s.id });
     }
@@ -163,7 +185,7 @@ export function autoWarn(sim) {
 export function endWarning(sim, w, why = 'expired') { if (w.status === 'active') { w.status = why; w.ended = sim.t; } }
 
 export function expireWarnings(sim) {
-  for (const w of sim.activeWarnings()) {
+  for (const w of [...sim.activeWarnings(), ...(sim.shadowWarnings || []).filter(x => x.status === 'active')]) {
     if (sim.t >= w.expires) { endWarning(sim, w, 'expired'); continue; }
     if (w.stormId && !w.manual) { const s = sim.stormById.get(w.stormId); if (!s || !s.alive) endWarning(sim, w, 'cancelled'); }
   }

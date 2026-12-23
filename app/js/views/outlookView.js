@@ -14,6 +14,10 @@ let original = null, showCat = true, tool = 'draw', level = 2, sig = false, size
 const clone = o => JSON.parse(JSON.stringify(o));
 const TOOLS = [['draw', '✏️ Draw', 'Press and drag on the map to outline an area. Let go to finish.'], ['place', '◎ Place', 'Click the map to drop a ready-made risk area there.'], ['erase', '⌫ Erase', 'Click an area to remove it.'], ['move', '✋ Move map', 'Drag to pan, scroll to zoom.']];
 
+// Career mode edits the player's own outlook instead of the day's: { get, set, side(el, o, editing), header(o), under(ctx, ov) }
+let src = null;
+export function setOutlookSource(s) { src = s; draft = null; original = null; undo = []; olFitted = false; }
+const baseOl = () => src ? src.get() : app.sim.outlook;
 export function initOutlookView() {
   ov = new MapView($('ol-canvas'), { style: 'outlook', minZoom: 3 });
   document.querySelectorAll('#ol-tabs button').forEach(b => b.onclick = () => { setLayer(b.dataset.layer); });
@@ -30,13 +34,13 @@ export function initOutlookView() {
 }
 export function showOutlook(edit) {
   editing = edit; stroke = null;
-  if (edit) { draft = clone(app.sim.outlook); original = clone(app.sim.outlook); undo = []; msg = ''; }
+  if (edit) { draft = clone(baseOl()); original = clone(baseOl()); undo = []; msg = ''; }
   $('ol-h').textContent = edit ? 'Editing outlook' : 'Severe Weather Outlook';
   $('ol-editbtn').textContent = edit ? 'Done editing' : 'Edit outlook';
   $('ol-tools').hidden = !edit;
   setTool(edit ? tool : 'move'); tabs(); legend(); renderSide(); if (edit) tools(); ov.resize(); fitOl();
 }
-const cur = () => editing ? (draft ||= clone(app.sim.outlook)) : app.sim.outlook;
+const cur = () => editing ? (draft ||= clone(baseOl())) : baseOl();
 function tabs() { document.querySelectorAll('#ol-tabs button').forEach(b => b.classList.toggle('on', b.dataset.layer === layer)); }
 function setLayer(l) {
   layer = l; sig = false;
@@ -58,12 +62,14 @@ function levelsFor(l) {
 }
 const colorNow = () => sig ? '#222' : levelsFor(layer).find(x => x[0] === level)?.[3] || '#fff';
 
-function fitOl() { if (olFitted) return; if (ov.w < 50) ov.resize(); if (ov.w < 50) return; ov.fitBounds(-124.5, 24.5, -67, 49.5, 10); olFitted = true; }
+function fitOl() { if (olFitted) return; if (ov.w < 50) ov.resize(); if (ov.w < 50) return; const b = src?.bbox ? src.bbox() : [-124.5, 24.5, -67, 49.5]; ov.fitBounds(b[0], b[1], b[2], b[3], 10); olFitted = true; }
 export function frameOutlook() {
   if (!ov) return; fitOl(); const o = cur(); const ctx = ov.ctx;
   ov.drawBase();
+  if (src?.under) src.under(ctx, ov, layer);
   ctx.save(); ctx.lineJoin = 'round';
-  const fillRing = (ring, color) => { ov.pathLonLat(ctx, ring, true); ctx.fillStyle = color; ctx.globalAlpha = 0.95; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = 'rgba(30,30,30,.75)'; ctx.lineWidth = 1.6; ctx.stroke(); };
+  const fa = src?.fillAlpha ? src.fillAlpha() : 0.95;
+  const fillRing = (ring, color) => { ov.pathLonLat(ctx, ring, true); ctx.fillStyle = color; ctx.globalAlpha = fa; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = 'rgba(30,30,30,.75)'; ctx.lineWidth = 1.6; ctx.stroke(); };
   if (layer === 'categorical') { (o.tstm || []).forEach(c => fillRing(c.ring, CAT_COLORS[0])); o.categorical.slice().sort((a, b) => a.level - b.level).forEach(c => fillRing(c.ring, CAT_COLORS[c.level])); }
   else {
     const guide = editing && showCat;
@@ -100,6 +106,7 @@ function legend() {
 }
 
 function headerText() {
+  if (src?.header) { src.header(cur()); return; }
   const o = cur(), sc = app.sim.scenario; const r = outlookRisk(o);
   const d = o.date ? fmtDate(localToUtc(o.date, '12:00', 'Central'), 'Central') : '';
   const sg = o.sig?.tornado?.length ? Math.max(...o.sig.tornado.map(s => s.level)) : 0;
@@ -112,6 +119,7 @@ function headerText() {
 export function renderSide() {
   if (!app.sim) return; const o = cur(); if (!o) return; headerText();
   const el = $('ol-side'); const r = outlookRisk(o); const sg = o.sig?.tornado?.length ? Math.max(...o.sig.tornado.map(s => s.level)) : 0;
+  if (src?.side) { src.side(el, o, editing); return; }
   if (!editing) {
     el.innerHTML = `<div><h2>Forecaster Discussion</h2><div class="by">${esc(o.forecaster?.name || '')} · ${esc(o.forecaster?.experience || '')} · issued 1200Z</div></div>
       <div class="disc">${esc(o.discussion || 'No discussion written.')}</div><div class="grow"></div><hr>
@@ -149,7 +157,7 @@ export function renderSide() {
   $('fd-revert').onclick = () => { if (!original) return; push(); draft = clone(original); changed(); note('Put back the outlook you had before editing. Use Undo to bring your edits back.'); };
 }
 // Every edit is applied to the scenario immediately (and picked up by the autosave).
-function commit(silent = true) { if (!draft) return; draft.risk = outlookRisk(draft); setOutlook(clone(draft), silent); saved(); }
+function commit(silent = true) { if (!draft) return; draft.risk = outlookRisk(draft); if (src) src.set(clone(draft)); else setOutlook(clone(draft), silent); saved(); }
 function saved() { const e = $('fd-saved'); if (e) { e.textContent = '✓ Saved automatically'; e.classList.add('ok'); } }
 function note(t) { msg = t; const e = $('fd-msg'); if (e) e.textContent = t; }
 

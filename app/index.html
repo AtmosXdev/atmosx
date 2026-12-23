@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AtmosX · Simulated Weather</title>
-<meta name="claude:search" content="A map-based severe weather simulation platform styled like professional radar software. Users play a fictional storm day on a US map with reflectivity, velocity and correlation coefficient radar, warning polygons, tornado tracks, lightning and storm tracking. It also has SPC-style outlook maps, a forecast desk for drawing risk areas, and named scenarios that can be saved and loaded. Similar to NWS radar viewers and storm-chasing simulators; all weather is simulated. Also known as AtmosX.">
+<title>TempestX · Simulated Weather</title>
+<meta name="claude:search" content="A map-based severe weather simulation platform styled like professional radar software. Users play a fictional storm day on a US map with reflectivity, velocity and correlation coefficient radar, warning polygons, tornado tracks, lightning and storm tracking. It also has SPC-style outlook maps, a forecast desk for drawing risk areas, and named scenarios that can be saved and loaded. Similar to NWS radar viewers and storm-chasing simulators; all weather is simulated. Also known as TempestX.">
 <link rel="icon" type="image/png" href="img/favicon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&family=Rajdhani:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap">
@@ -12,27 +12,51 @@
 </head>
 <body>
 <div id="loading"><div class="ld">
-  <img src="img/splash.jpg" alt="AtmosX" class="splash">
+  <img src="img/splash.jpg" alt="TempestX" class="splash">
   <div class="ld-bar"><i id="load-fill"></i></div>
   <div class="ld-row"><span id="load-msg">Loading map data…</span><span id="load-pct">0%</span></div>
   <div class="ld-note">Simulated weather · not real alerts</div>
 </div></div>
 
+<!-- MAIN MENU -->
+<div id="menu" hidden>
+  <div class="mm">
+    <div class="mm-logo"><img src="img/favicon.png" alt="" width="64" height="64"><div><b class="wm">Tempest<i>X</i></b><small>Severe weather radar simulator · all weather is simulated</small></div></div>
+    <div class="mm-cards">
+      <button class="mm-card" id="mm-sandbox"><div class="mm-pics"><img src="img/menu-sandbox.jpg" alt="" class="on"><img src="img/menu-sandbox-2.jpg" alt=""><img src="img/menu-sandbox-3.jpg" alt=""><img src="img/menu-sandbox-4.jpg" alt=""><img src="img/menu-sandbox-5.jpg" alt=""><img src="img/menu-sandbox-6.jpg" alt=""></div><span class="mm-t">Sandbox</span><span class="mm-d">Free play. Build any storm day: draw the outlook, add storms and tornadoes, issue warnings, and control time.</span><span class="mm-go" id="mm-sandbox-go">Play Sandbox</span></button>
+      <button class="mm-card" id="mm-season"><div class="mm-pics"><img src="img/menu-season.jpg" alt="" class="on"><img src="img/menu-season-2.jpg" alt=""><img src="img/menu-season-3.jpg" alt=""><img src="img/menu-season-4.jpg" alt=""><img src="img/menu-season-5.jpg" alt=""><img src="img/menu-season-6.jpg" alt=""></div><span class="mm-t">Season</span><span class="mm-d">Live through a whole tornado season day by day, with weather systems that build, move and fade across the country.</span><span class="mm-go" id="mm-season-go">Start a season</span></button>
+      <button class="mm-card" id="mm-career" hidden><img src="img/menu-career.jpg" alt=""><span class="mm-t">Career</span><span class="mm-d">Start as an intern forecaster. Issue outlooks and warnings for your office, get graded on accuracy, and rise through the ranks. Multiplayer servers online.</span><span class="mm-go">Open career</span></button>
+    </div>
+    <div class="mm-lb panel" id="mm-lb" hidden><div class="mm-lbh"><b>Leaderboard</b><small id="mm-lb-src"></small></div><div id="mm-lb-list" class="mm-lbl"><p class="dim">Loading…</p></div></div>
+    <div class="mm-foot"><button class="btn" id="mm-settings">⚙ Settings</button><span class="mm-ver" id="mm-ver"></span></div>
+  </div>
+</div>
+
+<div id="mpchat" class="mpchat card" hidden></div>
+<div id="termtip" class="termtip" hidden></div>
+<div id="tuthl" class="tuthl" hidden></div>
+<div id="tutbox" class="tutbox card" hidden></div>
+<div id="wsugg" class="wsugg card" hidden></div>
 <div id="app">
   <header id="bar">
-    <div class="brand"><span class="bug"><img src="img/favicon.png" alt="" width="24" height="24"><b class="wm">Atmos<i>X</i></b></span><span class="onair"><i></i>Simulated</span><span class="ver" id="app-ver"></span></div>
+    <button id="btn-menu" class="menubtn" title="Main menu">☰</button>
+    <div class="brand"><span class="bug"><img src="img/favicon.png" alt="" width="24" height="24"><b class="wm">Tempest<i>X</i></b></span><span class="onair"><i></i>Simulated</span><span class="ver" id="app-ver"></span></div>
     <nav id="tabs">
       <button data-view="radar" class="on">Radar</button>
       <button data-view="history">History</button>
       <button data-view="outlook">Outlook</button>
+      <button data-view="season" id="tab-season" hidden>Season</button>
+      <button data-view="career" id="tab-career" hidden>Career</button>
     </nav>
+    <div class="seasonchip" id="season-chip" hidden></div>
     <div class="grow"></div>
     <div class="ctl" id="simctl">
       <button id="btn-play" class="playbtn" title="Play / pause (Space)"><span class="ic">▶</span><span class="lb">Play</span></button>
       <div class="speeds" id="speeds" role="group" aria-label="Simulation speed">
-        <button data-s="1">1×</button><button data-s="5">5×</button><button data-s="10" class="on">10×</button><button data-s="20">20×</button><button data-s="60">60×</button>
+        <button data-s="1">1×</button><button data-s="5">5×</button><button data-s="10" class="on">10×</button><button data-s="20">20×</button><button data-s="60">60×</button><button data-s="120">120×</button><button data-s="240">240×</button>
       </div>
       <button id="btn-skip" title="Jump ahead 15 minutes">+15 min</button>
+      <button id="btn-skipday" title="Skip to the end of this day">⏭ Skip day</button>
       <button id="btn-reset" title="Restart this storm day (R)">Restart</button>
     </div>
     <div class="ctl">
@@ -46,6 +70,10 @@
   </header>
 
   <main id="stage">
+    <!-- SEASON MODE -->
+    <section id="view-season" class="view"><div class="season" id="season-root"></div></section>
+    <!-- FORECASTER CAREER -->
+    <section id="view-career" class="view"><div class="career" id="career-root"></div></section>
     <!-- RADAR -->
     <section id="view-radar" class="view on">
       <div class="mapwrap" id="radar-wrap">
@@ -68,7 +96,7 @@
             <div class="r1"><span id="f-radar">—</span><b id="f-loc">No active warnings</b></div>
             <div class="r2"><span id="f-office"></span><span id="f-type"></span></div>
           </div>
-          <div id="legend"><div id="legend-title"></div><canvas id="legend-canvas" width="60" height="330"></canvas><div id="legend-unit"></div></div>
+          <div id="legend"><div id="legend-title"></div><canvas id="legend-canvas" width="60" height="330"></canvas><div id="legend-unit"></div><div id="scan-time" title="The radar takes a new scan every 2 simulated minutes"></div></div>
         </div>
         <div class="lower3">
           <div class="alert" id="hud-alert" hidden><b id="alert-h"></b><span id="alert-s"></span></div>
@@ -92,6 +120,7 @@
         </div>
         <div id="draw-hint" hidden></div>
         <button id="startbig" hidden><span>▶</span><b>Start the storm day</b><small>or press Space · change speed with the buttons at the top</small></button>
+        <div id="dayend" class="card" hidden></div>
       </div>
       <aside id="ops" hidden>
         <div class="tabs" id="ops-tabs">
@@ -108,7 +137,7 @@
         <div class="maptitle" id="poly-title">Every warning polygon</div>
         <div class="panel legendbox" id="poly-legend"></div>
         <div class="panel inspector" id="poly-inspect" hidden></div>
-        <div class="credit">AtmosX · simulated weather</div>
+        <div class="credit">TempestX · simulated weather</div>
       </div>
     </section>
 
@@ -118,7 +147,7 @@
         <div class="hswitch"><button data-h="polygons">Warnings</button><button data-h="tracks" class="on">Tornado tracks</button></div>
         <div class="maptitle" id="tracks-title">Every tornado track</div>
         <div class="panel legendbox" id="tracks-legend"></div>
-        <div class="credit">AtmosX · white dot = touchdown · click a track for its damage survey</div>
+        <div class="credit">TempestX · white dot = touchdown · click a track for its damage survey</div>
       </div>
     </section>
 
@@ -126,7 +155,7 @@
     <section id="view-outlook" class="view">
       <div class="ol">
         <header class="olhead">
-          <div><small>AtmosX • Simulated Weather</small><h1 id="ol-h">Severe Weather Outlook</h1><p id="ol-sub"></p><button class="btn pri" id="ol-editbtn" style="margin-top:8px">Edit outlook</button></div>
+          <div><small>TempestX • Simulated Weather</small><h1 id="ol-h">Severe Weather Outlook</h1><p id="ol-sub"></p><button class="btn pri" id="ol-editbtn" style="margin-top:8px">Edit outlook</button></div>
           <div class="r"><small id="ol-role">Lead forecaster</small><h1 id="ol-fc"></h1><p id="ol-office"></p></div>
         </header>
         <div class="olbody">
@@ -144,7 +173,7 @@
     </section>
   </main>
 
-  <footer id="ticker"><span class="chip" id="tk-chip">READY</span><span class="text" id="tk-text">Simulation loaded. Press play to begin.</span><span class="simonly"><b class="wm">Atmos<i>X</i></b>Simulated · not a real alert</span></footer>
+  <footer id="ticker"><span class="chip" id="tk-chip">READY</span><span class="text" id="tk-text">Simulation loaded. Press play to begin.</span><span class="simonly"><b class="wm">Tempest<i>X</i></b>Simulated · not a real alert</span></footer>
 </div>
 
 <div id="modal" hidden><div class="mbox" id="mbox"></div></div>

@@ -2,6 +2,7 @@
 import { offsetMiles, DEG, clamp, distMi, mulberry32, miPerDegLon } from '../util/core.js';
 const smoothstep = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 import { GEO, nearTown } from '../geo/geodata.js';
+import { probAt } from './outlook.js';
 import { fromLocal, mesoLocal } from './storms.js';
 
 export const EF_COLORS = ['#7fe8d0', '#1aff6a', '#e6e619', '#ff8c1a', '#ff3b1a', '#ff3dff'];
@@ -9,11 +10,19 @@ export const EF_LABEL = i => i < 0 ? 'EFU' : 'EF' + i;
 export function efFromWind(w) { return w < 65 ? -1 : w < 86 ? 0 : w < 111 ? 1 : w < 136 ? 2 : w < 166 ? 3 : w < 201 ? 4 : 5; }
 const EF_RANGE = [[65, 85], [86, 110], [111, 135], [136, 165], [166, 200], [201, 245]];
 const DUR = [[120, 480], [240, 780], [480, 1500], [900, 2400], [1500, 4200], [2400, 5400]];
-const WIDTH = [[30, 150], [80, 350], [180, 700], [350, 1200], [600, 2000], [900, 2600]];
+// Width is NOT the rating: a narrow tornado can be violent and a wide one weak. Strong tornadoes lean a
+// little wider on average, but the ranges overlap a lot (EF rating comes from wind/damage, not size).
+function pickWidth(rng, ef) {
+  let w = 70 * Math.exp(ef * 0.32 + rng.normal() * 0.95);
+  if (ef <= 2 && rng() < 0.1) w *= rng.range(2.5, 5);          // broad, weak, rain-wrapped tornadoes
+  if (ef >= 3 && rng() < 0.25) w *= rng.range(0.3, 0.6);       // small but intense ("drillbit") tornadoes
+  return Math.round(clamp(w, 25, 2600));
+}
 
 export function tryGenesis(sim, s, dt) {
   if (s.tornadoId || sim.t < s.cooldown || s.intensity < 0.62) return;
   if ((s.envRot ?? 1) < 0.3) return; // no tornadoes outside the outlook risk areas
+  if (!s.manual && sim.outlook && probAt(sim.outlook, 'tornado', s.lon, s.lat) <= 0) return;   // ...and never outside the tornado risk itself
   const thr = s.type === 'line' ? 0.5 : 0.6;
   if (s.meso < thr) return;
   const p = 0.0045 * (dt / 10) * ((s.meso - thr) / (1 - thr) + 0.15) * (0.25 + s.tp);
@@ -24,18 +33,21 @@ export function spawnTornado(sim, s, forceEF) {
   const rng = sim.rng; const k = clamp(s.tp * (0.55 + s.meso * 0.6) + s.sig * 0.12, 0, 1.3);
   let ef = forceEF;
   if (ef == null) {
-    const w = [1, 0.8, 0.3 + k * 0.4, 0.06 + k * 0.42, k > 0.55 ? (k - 0.45) * 0.55 : 0.004, k > 0.95 ? (k - 0.9) * 0.18 : 0];
+    // most tornadoes are weak: EF2+ is uncommon and EF4-5 rare, even on big days
+    const w = [1.5, 1, 0.1 + k * 0.2, 0.02 + k * 0.12, k > 0.7 ? (k - 0.62) * 0.2 : 0.002, k > 1.02 ? (k - 0.98) * 0.07 : 0];
     if (s.type === 'line') { w[3] *= 0.25; w[4] *= 0.05; w[5] = 0; }
     const tot = w.reduce((a, b) => a + b); let r = rng() * tot; ef = 0;
     for (let i = 0; i < 6; i++) { r -= w[i]; if (r <= 0) { ef = i; break; } }
   }
-  const [a, b] = EF_RANGE[ef], [d0, d1] = DUR[ef], [w0, w1] = WIDTH[ef];
+  const [a, b] = EF_RANGE[ef], [d0, d1] = DUR[ef];
   const [lon, lat] = fromLocal(s, ...mesoLocal(s));
   const id = `T${String(++sim.tornadoSeq).padStart(3, '0')}`;
   const tor = {
     id, stormId: s.id, active: true, start: sim.t, life: rng.range(d0, d1), end: null,
     lon, lat, dir: s.dir + rng.range(-4, 6), spd: s.spd * (s.spdK || 1),
-    peak: Math.round(rng.range(a, b)), wind: 65, maxWind: 65, width: 0, maxWidth: Math.round(rng.range(w0, w1)),
+    peak: Math.round(rng.range(a, b)), wind: 65, maxWind: 65, width: 0, maxWidth: pickWidth(rng, ef),
+    // rarely, a tornado makes a full loop (counterclockwise) partway through its life
+    loop: rng() < (ef >= 3 ? 0.05 : 0.02) ? { at: rng.range(0.3, 0.7), dur: rng.range(300, 540) } : null,
     dmgFactor: rng.range(0.85, 1.0), pathMi: 0, buildings: 0, destroyed: 0, roads: 0,
     track: [[+lon.toFixed(4), +lat.toFixed(4), sim.t, 65, 10]], warningId: null,
     rainWrapped: s.type === 'line' || rng() < 0.25, town: nearTown(lon, lat), survey: null,
@@ -64,8 +76,19 @@ export function updateTornado(sim, tor, s, dt) {
   let want = Math.atan2(vx, vy) / DEG + rng.normal() * 0.8;
   let dd = ((want - tor.dir) % 360 + 540) % 360 - 180;
   const turn = 1.6 * (dt / 10); dd = clamp(dd, -turn, turn);                   // max ~10° per minute
-  tor.dir += dd;
-  tor.spd += (Math.hypot(vx, vy) * (ph > 0.85 ? 0.8 : 1) - tor.spd) * 0.1 * (dt / 10);
+  const L = tor.loop, la = L ? age - L.at * tor.life : -1;
+  if (L && la >= 0 && la < L.dur) {
+    // looping: the circulation swings round to the left (counterclockwise) while the storm keeps moving, so
+    // the ground track is a lopsided loop rather than a perfect circle; it turns fastest in the middle
+    L.done = true; L.h0 ??= tor.dir;
+    const f = la / L.dur, turnNow = 360 * (f - Math.sin(2 * Math.PI * f) / (2 * Math.PI) * 0.45);
+    const hr = (L.h0 - turnNow) * DEG, hs = s.dir * DEG;
+    const lx = sspd * (0.45 * Math.sin(hs) + 0.95 * Math.sin(hr)), ly = sspd * (0.45 * Math.cos(hs) + 0.95 * Math.cos(hr));
+    tor.dir = Math.atan2(lx, ly) / DEG; tor.spd = Math.max(6, Math.hypot(lx, ly));
+  } else {
+    tor.dir += dd;
+    tor.spd += (Math.hypot(vx, vy) * (ph > 0.85 ? 0.8 : 1) - tor.spd) * 0.1 * (dt / 10);
+  }
   const mi = tor.spd * dt / 3600;
   [tor.lon, tor.lat] = offsetMiles(tor.lon, tor.lat, mi * Math.sin(tor.dir * DEG), mi * Math.cos(tor.dir * DEG));
   const env = Math.pow(Math.sin(Math.PI * clamp(ph, 0, 1)), 0.6);
@@ -86,6 +109,14 @@ export function updateTornado(sim, tor, s, dt) {
   else if (tor.wind > 135) tor.destroyed += Math.floor(hits * 0.12 + rng() * 0.3);
   if (rng() < mi * 0.35) tor.roads++;
   tor.town = nearTown(tor.lon, tor.lat);
+  // towns the tornado passed through, with the worst damage rating there
+  tor.towns ||= {}; tor.inTown = null;
+  const half = tor.width / 1760 / 2, efNow = efFromWind(tor.wind * tor.dmgFactor);
+  for (const c of GEO.cities) {
+    if (c.ca || Math.abs(c.lat - tor.lat) > 0.12) continue;
+    const r = (c.tier === 1 ? 5 : c.tier === 2 ? 2 : 0.8) + half;
+    if (distMi(tor.lon, tor.lat, c.lon, c.lat) < r) { const k = `${c.name}, ${c.st}`; tor.inTown ||= k; if (efNow >= 0 && (tor.towns[k] ?? -1) < efNow) tor.towns[k] = efNow; }
+  }
   tor.track.push([+tor.lon.toFixed(4), +tor.lat.toFixed(4), sim.t, tor.wind, tor.width]);
 }
 
