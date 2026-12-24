@@ -6,6 +6,7 @@ import { initRadarView, frame as frameRadar, setMode, setFollow, frameScenario, 
 import { initHud, resetTicker, drawLegend } from './ui/hud.js';
 import { initOps, openOps, render as renderOps, selectRef } from './ui/ops.js';
 import { initMusic, setMusic, music } from './ui/music.js';
+import { initSnow } from './ui/snow.js';
 import { initStreamer, setStreamer, setStreamerOpt, streamer, alertStep } from './ui/streamer.js';
 import { initArchiveViews, framePolygons, frameTracks } from './views/archiveViews.js';
 import { initOutlookView, showOutlook, frameOutlook, outlookKey, renderSide } from './views/outlookView.js';
@@ -41,7 +42,10 @@ function setLoad(p) {
   }, 50);
 }
 async function boot() {
+  // Christmas overhaul: everyone gets the Christmas look once (they can switch back in Settings → Interface)
+  if (!prefs.get().xmas2026) prefs.set({ theme: 'christmas', xmas2026: true });
   applyTheme(prefs.get().theme); // before anything is shown
+  initSnow($('loading'), $('menu'));
   initSound();
   satReady = loadSatellite();
   try {
@@ -239,6 +243,7 @@ const LAYERS = [['radar', 'Radar'], ['warnings', 'Tornado warnings'], ['svr', 'S
   ['storms', 'Storm tracking'], ['tracks', 'Tornado paths'], ['buildings', 'Damaged buildings and roads (live map)'], ['lightning', 'Lightning'], null, ['counties', 'County borders'], ['roads', 'Highways'], ['cities', 'City labels']];
 // Interface themes (Settings → Interface). 'broadcast' is the default look.
 export const THEMES = [
+  ['christmas', 'Christmas', 'Red, green and gold, with lights and snow', 'linear-gradient(135deg,#d4192b 0 45%,#1c8f45 45% 75%,#ffd34d 75%)'],
   ['broadcast', 'TV broadcast', 'Bold banners', 'linear-gradient(135deg,#2560d8 0 50%,#e11b2e 50% 70%,#ffc72c 70%)'],
   ['classic', 'Classic', 'Original TempestX', 'linear-gradient(135deg,#24282e 0 60%,#ff4fc8 60%)'],
   ['glass', 'Storm-ops glass', 'See-through, cyan', 'linear-gradient(135deg,#0b1a24 0 55%,#35e0ff 55%)'],

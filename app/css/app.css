@@ -717,3 +717,59 @@ body.streamer:not(.sm-mouse) #radar-canvas{cursor:none}
 .mm-pics{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;background:#0b1430;border-bottom:1px solid var(--line)}
 .mm-card .mm-pics img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 1.2s ease;border:0}
 .mm-card .mm-pics img.on{opacity:1}
+
+/* ---------- Christmas theme: red, green and gold, lights under the top bar, a Santa hat on the logo,
+   and snow on the loading screen and main menu. Weather is still simulated, not real. ---------- */
+[data-theme=christmas]{
+  --bg:#06101c;--stage:#07111c;--line:rgba(255,211,77,.24);--line2:rgba(255,211,77,.11);
+  --card:linear-gradient(180deg,rgba(14,58,40,.96) 0%,rgba(6,30,22,.96) 100%);--card-solid:#0b2c22;
+  --hdr:linear-gradient(180deg,#e0263a 0%,#a80f20 55%,#6e0714 100%);--hdr-dim:#ffd9dd;--hdr-rule:3px solid #ffd34d;
+  --hi:#ffd34d;--hi2:#ffe58a;--hi-ink:#2a0a0e;
+  --go:linear-gradient(180deg,#34c463,#13803a);--go-ink:#fff;
+  --btn2:linear-gradient(180deg,#1f9a4b,#0e5c2b);--btn2-ink:#fff;
+  --sub-bar:linear-gradient(180deg,#167a3e,#0b4a25);--sub-rule:2px solid #ffd34d;
+  --speed-bg:#1c8f45;--accent:#ffd34d;--sky:#a9dcff;
+  --ticker-bg:linear-gradient(180deg,#0f4a2a,#062214);--ticker-rule:3px solid #e0263a;
+  --simtag-bg:#e0263a;
+}
+[data-theme=christmas] .wm i{color:#ff2e3f}
+/* Santa hat on the TempestX wordmark (menu and top bar) */
+[data-theme=christmas] .brand .wm,[data-theme=christmas] .mm-logo .wm{position:relative;display:inline-block}
+[data-theme=christmas] .brand .wm::before,[data-theme=christmas] .mm-logo .wm::before{content:'';position:absolute;left:-.42em;top:-.6em;width:1.15em;height:.86em;transform:rotate(-16deg);pointer-events:none;
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 48'%3E%3Cpath d='M8 38C14 18 30 6 46 8c6 1 10 6 12 14l-6 2c-2-6-6-8-10-6-6 4-8 12-8 20z' fill='%23d4192b'/%3E%3Cpath d='M30 14c6-4 12-5 16-4' stroke='%23ff6b78' stroke-width='3' fill='none' opacity='.6'/%3E%3Crect x='3' y='33' width='38' height='11' rx='5.5' fill='%23fff'/%3E%3Ccircle cx='56' cy='26' r='6.5' fill='%23fff'/%3E%3C/svg%3E") no-repeat center/contain;
+  filter:drop-shadow(0 2px 2px rgba(0,0,0,.45))}
+[data-theme=christmas] .brand .wm{margin-left:6px}
+/* a strand of twinkling lights along the top of the map */
+[data-theme=christmas] #stage::before{content:'';position:absolute;left:0;right:0;top:-2px;height:16px;z-index:6;pointer-events:none;
+  background:
+    radial-gradient(circle at 50% 70%,#ff3b4a 0 4px,rgba(255,59,74,.5) 5.5px,transparent 8.5px) 0 0/120px 16px repeat-x,
+    radial-gradient(circle at 50% 70%,#3cf074 0 4px,rgba(60,240,116,.5) 5.5px,transparent 8.5px) 30px 0/120px 16px repeat-x,
+    radial-gradient(circle at 50% 70%,#ffd34d 0 4px,rgba(255,211,77,.5) 5.5px,transparent 8.5px) 60px 0/120px 16px repeat-x,
+    radial-gradient(circle at 50% 70%,#4fb2ff 0 4px,rgba(79,178,255,.5) 5.5px,transparent 8.5px) 90px 0/120px 16px repeat-x,
+    linear-gradient(#123a1c,#123a1c) 0 6px/100% 2px no-repeat;
+  animation:xmasTwinkle 1.8s ease-in-out infinite alternate}
+@keyframes xmasTwinkle{from{filter:brightness(.7) saturate(.9)}to{filter:brightness(1.3) saturate(1.2)}}
+[data-theme=christmas] #stage{position:relative}
+/* main menu: the Christmas picture behind everything, with snow */
+.xmas-bg{display:none}
+[data-theme=christmas] #menu{background:#040a14}
+[data-theme=christmas] .xmas-bg{display:block;position:fixed;inset:0;width:100%;height:100%;object-fit:cover;opacity:.34;pointer-events:none;z-index:0}
+.snow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
+:root:not([data-theme=christmas]) .snow{display:none}
+#menu .mm,#loading .ld{position:relative;z-index:1}
+[data-theme=christmas] #loading{background:radial-gradient(ellipse at 50% 35%,#163a2a 0%,#050b14 72%)}
+[data-theme=christmas] #loading .splash{box-shadow:0 24px 70px rgba(0,0,0,.6),0 0 0 3px #ffd34d}
+[data-theme=christmas] .mm-card{box-shadow:0 0 0 2px rgba(255,211,77,.35),var(--shadow)}
+[data-theme=christmas] .mm-card:hover{box-shadow:0 0 0 2px #ffd34d,0 0 26px rgba(255,211,77,.35),var(--shadow)}
+[data-theme=christmas] .simtag{z-index:7;top:8px}
+[data-theme=christmas] .brand .wm::before{top:-.42em;width:1em;height:.75em;left:-.36em}
+/* Christmas main-menu logo: the hat, wordmark and lights from the Christmas picture */
+.mm-logo .xmas-logo{display:none}
+[data-theme=christmas] .mm-logo > img,[data-theme=christmas] .mm-logo .wm{display:none}
+[data-theme=christmas] .mm-logo .xmas-logo{display:block;width:min(560px,80vw);height:auto;margin:0 auto 2px;border-radius:0;box-shadow:none;filter:drop-shadow(0 0 2px #000) drop-shadow(0 6px 14px rgba(0,0,0,.6))}
+[data-theme=christmas] .mm-logo{text-align:center}
+/* Christmas top-bar logo: the same picture logo as the main menu, on a dark tab so the white letters show */
+.brand .xmas-logo{display:none}
+[data-theme=christmas] .brand .bug > img:first-child,[data-theme=christmas] .brand .wm{display:none}
+[data-theme=christmas] .brand .bug{background:linear-gradient(180deg,#0f2a1d,#071710);padding:0 26px 0 10px}
+[data-theme=christmas] .brand .xmas-logo{display:block;height:44px;width:auto;border-radius:0;filter:drop-shadow(0 0 1.5px #000)}
